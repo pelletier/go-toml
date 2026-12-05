@@ -25,8 +25,12 @@ func (d LocalDate) String() string {
 	return fmt.Sprintf("%04d-%02d-%02d", d.Year, d.Month, d.Day)
 }
 
-// MarshalText returns RFC 3339 representation of d.
+// MarshalText returns RFC 3339 representation of d. It returns an error if
+// d is not a date the decoder would accept (see validateLocalDate).
 func (d LocalDate) MarshalText() ([]byte, error) {
+	if err := validateLocalDate(d); err != nil {
+		return nil, err
+	}
 	return []byte(d.String()), nil
 }
 
@@ -68,8 +72,12 @@ func (d LocalTime) String() string {
 	return s
 }
 
-// MarshalText returns RFC 3339 representation of d.
+// MarshalText returns RFC 3339 representation of d. It returns an error if
+// d is not a time the decoder would accept (see validateLocalTime).
 func (d LocalTime) MarshalText() ([]byte, error) {
+	if err := validateLocalTime(d); err != nil {
+		return nil, err
+	}
 	return []byte(d.String()), nil
 }
 
@@ -102,8 +110,12 @@ func (d LocalDateTime) String() string {
 	return d.LocalDate.String() + "T" + d.LocalTime.String()
 }
 
-// MarshalText returns RFC 3339 representation of d.
+// MarshalText returns RFC 3339 representation of d. It returns an error if
+// d is not a date-time the decoder would accept (see validateLocalDateTime).
 func (d LocalDateTime) MarshalText() ([]byte, error) {
+	if err := validateLocalDateTime(d); err != nil {
+		return nil, err
+	}
 	return []byte(d.String()), nil
 }
 

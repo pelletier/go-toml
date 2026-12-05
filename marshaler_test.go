@@ -2160,6 +2160,40 @@ func TestMarshalRejectsInvalidTemporal(t *testing.T) {
 	}
 }
 
+func TestMarshalRejectsInvalidTemporalViaTextMarshaler(t *testing.T) {
+	// Temporal values reached through encoding.TextMarshaler instead of the
+	// encoder's special cases — pointers and map keys — must be rejected
+	// just like direct values. Before MarshalText validated its receiver, a
+	// *LocalDate pointing at the zero value was emitted as the string
+	// '0000-00-00' (a document the parser rejects), and a *LocalTime with
+	// Precision > 9 panicked.
+	zeroDate := toml.LocalDate{}
+	badTime := toml.LocalTime{Hour: 1, Minute: 2, Second: 3, Precision: 10}
+	badDateTime := toml.LocalDateTime{
+		LocalDate: toml.LocalDate{Year: 2024, Month: 13, Day: 5},
+		LocalTime: toml.LocalTime{Hour: 1},
+	}
+
+	examples := []struct {
+		desc     string
+		v        interface{}
+		contains string
+	}{
+		{"pointer to zero local date", struct{ V *toml.LocalDate }{V: &zeroDate}, "month 0"},
+		{"pointer to local time precision above 9", struct{ V *toml.LocalTime }{V: &badTime}, "precision 10"},
+		{"pointer to invalid local date-time", struct{ V *toml.LocalDateTime }{V: &badDateTime}, "month 13"},
+		{"zero local date as map key", map[toml.LocalDate]string{zeroDate: "x"}, "month 0"},
+	}
+
+	for _, e := range examples {
+		t.Run(e.desc, func(t *testing.T) {
+			b, err := toml.Marshal(e.v)
+			assert.Error(t, err, "expected Marshal to reject %s, got %q", e.desc, string(b))
+			assert.True(t, strings.Contains(err.Error(), e.contains), "error %q should mention %q", err, e.contains)
+		})
+	}
+}
+
 func TestMarshalRejectsLossyTemporal(t *testing.T) {
 	// These reparse successfully but to a *different* value, so an unvalidated
 	// encoder corrupts data silently. Marshal must error rather than emit them.
