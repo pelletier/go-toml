@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/netip"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -3255,4 +3256,139 @@ func TestMarshalTextMarshalerInvalidUTF8(t *testing.T) {
 	err = toml.Unmarshal(b, &back)
 	assert.NoError(t, err)
 	assert.True(t, utf8.ValidString(back["k"]), "round-tripped value must be valid UTF-8, got %q", back["k"])
+}
+
+func TestEncoderMultilineStrings(t *testing.T) {
+	type doc struct {
+		Plain string `toml:"plain"`
+		Multi string `toml:"multi"`
+		Tag   string `toml:"tag,multiline"`
+	}
+
+	v := doc{Plain: "one line", Multi: "two\nlines", Tag: "tagged"}
+
+	cases := []struct {
+		name string
+		mode toml.MultilineStringMode
+		want string
+	}{
+		{
+			name: "default",
+			mode: toml.MultilineStringDefault,
+			want: "plain = 'one line'\nmulti = \"two\\nlines\"\ntag = 'tagged'\n",
+		},
+		{
+			name: "when-needed",
+			mode: toml.MultilineStringWhenNeeded,
+			want: "plain = 'one line'\nmulti = \"\"\"\ntwo\nlines\"\"\"\ntag = 'tagged'\n",
+		},
+		{
+			name: "always",
+			mode: toml.MultilineStringAlways,
+			want: "plain = \"\"\"\none line\"\"\"\nmulti = \"\"\"\ntwo\nlines\"\"\"\ntag = \"\"\"\ntagged\"\"\"\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			enc := toml.NewEncoder(&buf)
+			enc.SetMultilineStrings(tc.mode)
+			assert.NoError(t, enc.Encode(v))
+			assert.Equal(t, tc.want, buf.String())
+
+			var back doc
+			assert.NoError(t, toml.Unmarshal(buf.Bytes(), &back))
+			assert.Equal(t, v, back)
+		})
+	}
+}
+
+// Multi-line strings are not valid inside an inline table, so the encoder-wide
+// mode must not reach values written there.
+func TestEncoderMultilineStringsInlineTable(t *testing.T) {
+	v := struct {
+		Inline map[string]string   `toml:"inline,inline"`
+		Array  []map[string]string `toml:"array,inline"`
+	}{
+		Inline: map[string]string{"k": "a\nb"},
+		Array:  []map[string]string{{"k": "c\nd"}},
+	}
+
+	var buf bytes.Buffer
+	enc := toml.NewEncoder(&buf)
+	enc.SetMultilineStrings(toml.MultilineStringAlways)
+	assert.NoError(t, enc.Encode(v))
+	assert.False(t, strings.Contains(buf.String(), `"""`), "inline tables must stay single-line, got %q", buf.String())
+
+	var back struct {
+		Inline map[string]string   `toml:"inline"`
+		Array  []map[string]string `toml:"array"`
+	}
+	assert.NoError(t, toml.Unmarshal(buf.Bytes(), &back))
+	assert.Equal(t, v.Inline, back.Inline)
+	assert.Equal(t, v.Array, back.Array)
+}
+
+// Every string the encoder can produce must parse back to the value it came
+// from, in each of the three modes.
+func TestEncoderMultilineStringsRoundTrip(t *testing.T) {
+	values := []string{
+		"",
+		"simple",
+		"two\nlines",
+		"trailing\n",
+		"\nleading",
+		`ends with "`,
+		`ends with ""`,
+		`ends with """`,
+		`has """ inside`,
+		`backslash \`,
+		`backslash at end\`,
+		"crlf\r\nline",
+		"tab\there",
+		"unicode \u2713",
+		"#not a comment",
+		"'''",
+		"a\\\nb",
+	}
+
+	for _, mode := range []struct {
+		name string
+		mode toml.MultilineStringMode
+	}{
+		{"default", toml.MultilineStringDefault},
+		{"when-needed", toml.MultilineStringWhenNeeded},
+		{"always", toml.MultilineStringAlways},
+	} {
+		for _, value := range values {
+			t.Run(mode.name+"/"+strconv.Quote(value), func(t *testing.T) {
+				v := map[string]string{"k": value}
+
+				var buf bytes.Buffer
+				enc := toml.NewEncoder(&buf)
+				enc.SetMultilineStrings(mode.mode)
+				assert.NoError(t, enc.Encode(v))
+
+				var back map[string]string
+				assert.NoError(t, toml.Unmarshal(buf.Bytes(), &back))
+				assert.Equal(t, v, back)
+			})
+		}
+	}
+}
+
+// Keys are never written as multi-line strings, whatever the mode.
+func TestEncoderMultilineStringsKeys(t *testing.T) {
+	v := map[string]string{"a\nb": "c\nd"}
+
+	var buf bytes.Buffer
+	enc := toml.NewEncoder(&buf)
+	enc.SetMultilineStrings(toml.MultilineStringAlways)
+	assert.NoError(t, enc.Encode(v))
+	assert.True(t, strings.HasPrefix(buf.String(), "\"a\\nb\" = "), "key must stay single-line, got %q", buf.String())
+
+	var back map[string]string
+	assert.NoError(t, toml.Unmarshal(buf.Bytes(), &back))
+	assert.Equal(t, v, back)
 }

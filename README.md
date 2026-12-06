@@ -222,6 +222,27 @@ fmt.Println(string(b))
 
 [marshal]: https://pkg.go.dev/github.com/pelletier/go-toml/v2#Marshal
 
+#### Multi-line strings
+
+A string containing a newline is escaped by default. A field tagged `multiline`
+switches it to a `"""` block when its value contains one, and the encoder-wide
+mode does the same for every string:
+
+```go
+var buf bytes.Buffer
+enc := toml.NewEncoder(&buf)
+enc.SetMultilineStrings(toml.MultilineStringWhenNeeded)
+```
+
+- `toml.MultilineStringDefault` keeps the default behavior: only a field tagged
+  `multiline` uses a `"""` block, and only when its value contains a newline.
+- `toml.MultilineStringWhenNeeded` writes every string that contains a newline
+  as a `"""` block.
+- `toml.MultilineStringAlways` writes every string as a `"""` block.
+
+Inline tables keep their values on a single line, so multi-line strings are
+never written inside them.
+
 ## Unstable API
 
 This API does not yet follow the backward compatibility guarantees of this
