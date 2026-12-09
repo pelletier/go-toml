@@ -11,6 +11,11 @@ type strict struct {
 	// Tracks the current key being processed.
 	key tracker.KeyTracker
 
+	// Key-values whose array or inline table value is being decoded. Their
+	// keys are only pushed onto key when a field is missing, so that valid
+	// documents do not pay for them.
+	parents []*unstable.Node
+
 	missing []decodeError
 }
 
@@ -26,6 +31,7 @@ type decodeError struct {
 // document.
 func (s *strict) Reset() {
 	s.key = tracker.KeyTracker{}
+	s.parents = s.parents[:0]
 	s.missing = s.missing[:0]
 }
 
@@ -36,6 +42,24 @@ func (s *strict) EnterTable(node *unstable.Node) {
 		return
 	}
 	s.key.UpdateTable(node)
+}
+
+// EnterKeyValue is called before the elements of an array or inline table
+// value are decoded, so that unknown fields inside it are reported under the
+// key that holds the value. Array elements have no key of their own (nil).
+func (s *strict) EnterKeyValue(node *unstable.Node) {
+	if !s.Enabled || node == nil {
+		return
+	}
+	s.parents = append(s.parents, node)
+}
+
+// ExitKeyValue undoes EnterKeyValue.
+func (s *strict) ExitKeyValue(node *unstable.Node) {
+	if !s.Enabled || node == nil {
+		return
+	}
+	s.parents = s.parents[:len(s.parents)-1]
 }
 
 // MissingTable is called when a table is present in the document but has no
@@ -57,6 +81,9 @@ func (s *strict) MissingField(node *unstable.Node) {
 	if !s.Enabled {
 		return
 	}
+	for _, p := range s.parents {
+		s.key.Push(p)
+	}
 	s.key.Push(node)
 	s.missing = append(s.missing, decodeError{
 		highlight: keyLocation(node),
@@ -64,6 +91,9 @@ func (s *strict) MissingField(node *unstable.Node) {
 		message:   "unknown field",
 	})
 	s.key.Pop(node)
+	for _, p := range s.parents {
+		s.key.Pop(p)
+	}
 }
 
 // Error returns the cumulated StrictMissingError for the document, or nil.
