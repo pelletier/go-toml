@@ -4397,6 +4397,49 @@ func TestUnmarshalEmbeddedNamed(t *testing.T) {
 	assert.Equal(t, Config{PID: 42}, c2)
 }
 
+// A field promoted from a shallower embedded struct wins over a deeper one
+// with the same name, even when the deeper one is declared first. This is the
+// encoding/json rule, which the encoder follows too, so decoding what Marshal
+// produced must fill the same field.
+func TestUnmarshalEmbeddedShallowerFieldWins(t *testing.T) {
+	type Inner struct{ X int }
+	type Deep struct{ Inner }
+	type Shallow struct{ X int }
+	type Doc struct {
+		Deep
+		Shallow
+	}
+
+	b, err := toml.Marshal(Doc{Shallow: Shallow{X: 5}})
+	assert.NoError(t, err)
+	assert.Equal(t, "X = 5\n", string(b))
+
+	// The declaration order must not matter.
+	type RevDoc struct {
+		Shallow
+		Deep
+	}
+
+	for _, input := range []string{"X = 5", "x = 5"} {
+		var d Doc
+		assert.NoError(t, toml.Unmarshal([]byte(input), &d))
+		assert.Equal(t, Doc{Shallow: Shallow{X: 5}}, d)
+
+		var r RevDoc
+		assert.NoError(t, toml.Unmarshal([]byte(input), &r))
+		assert.Equal(t, RevDoc{Shallow: Shallow{X: 5}}, r)
+	}
+
+	// The deeper field sits behind a nil pointer: it must not be allocated.
+	type PtrDoc struct {
+		*Deep
+		Shallow
+	}
+	var p PtrDoc
+	assert.NoError(t, toml.Unmarshal([]byte("X = 5"), &p))
+	assert.Equal(t, PtrDoc{Shallow: Shallow{X: 5}}, p)
+}
+
 func TestUnmarshal_Nil(t *testing.T) {
 	type Foo struct {
 		Foo *Foo `toml:"foo,omitempty"`

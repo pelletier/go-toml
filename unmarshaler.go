@@ -2397,17 +2397,23 @@ func addFields(plan *structPlan, t reflect.Type, prefix []int, visited map[refle
 		index = append(index, prefix...)
 		index = append(index, i)
 		sf := structField{index: index, fieldName: f.Name}
-		if _, ok := plan.byName[name]; !ok {
+		// Fields are visited depth-first, so a field with the same name may
+		// already come from a deeper embedded struct declared earlier. The
+		// shallower field wins, as in encoding/json and dedupEncPlan.
+		if old, ok := plan.byName[name]; !ok || len(index) < len(old.index) {
 			plan.byName[name] = sf
 		}
 		lower := strings.ToLower(name)
-		if _, ok := plan.byFold[lower]; !ok {
+		if old, ok := plan.byFold[lower]; !ok {
 			plan.byFold[lower] = sf
 		} else {
 			// Two distinct fields fold to the same name: case-insensitive
 			// matching is ambiguous, so lookups must consult byName first to
 			// keep the exact-match-wins tiebreak deterministic.
 			plan.hasCollision = true
+			if len(index) < len(old.index) {
+				plan.byFold[lower] = sf
+			}
 		}
 		// Index the exact (cased) name as well, so a key written with the
 		// field's own casing resolves in a single byFold lookup. Only fields
