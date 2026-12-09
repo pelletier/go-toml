@@ -2219,6 +2219,52 @@ func TestMarshalRejectsLossyTemporal(t *testing.T) {
 	}
 }
 
+func TestMarshalRejectsLossyTemporalPointer(t *testing.T) {
+	// A temporal behind a pointer used to bypass validation entirely:
+	// *time.Time reached appendTextMarshaler (stdlib MarshalText), so
+	// validateTime never ran and a sub-minute zone offset was silently
+	// truncated to HH:MM. Pointers to temporal types must be dereferenced
+	// into the validating cases first.
+	lossy := time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("", 3661))
+	subMinute := time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("", 30))
+	farFuture := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	examples := []struct {
+		desc     string
+		v        interface{}
+		contains string
+	}{
+		{"pointer zone offset drops seconds", struct{ V *time.Time }{V: &lossy}, "not aligned to a whole minute"},
+		{"pointer sub-minute zone offset collapses to utc", struct{ V *time.Time }{V: &subMinute}, "not aligned to a whole minute"},
+		{"pointer in slice", map[string]interface{}{"v": []*time.Time{&lossy}}, "not aligned to a whole minute"},
+		{"pointer as map value", map[string]*time.Time{"v": &lossy}, "not aligned to a whole minute"},
+		{"pointer year 10000 reports repo range error", struct{ V *time.Time }{V: &farFuture}, "year 10000"},
+	}
+	for _, e := range examples {
+		t.Run(e.desc, func(t *testing.T) {
+			b, err := toml.Marshal(e.v)
+			assert.Error(t, err, "expected Marshal to reject %s, got %q", e.desc, string(b))
+			assert.True(t, strings.Contains(err.Error(), e.contains), "error %q should mention %q", err, e.contains)
+		})
+	}
+}
+
+func TestMarshalPointerTemporalEmitsNativeType(t *testing.T) {
+	// A temporal behind a pointer used to be emitted as a quoted string
+	// ('2024-02-29'), so a generic consumer saw a string where the direct
+	// value gives a date. Dereferencing into the validating cases emits
+	// the native TOML type instead.
+	d := toml.LocalDate{Year: 2024, Month: 2, Day: 29}
+	b, err := toml.Marshal(struct{ D *toml.LocalDate }{D: &d})
+	assert.NoError(t, err)
+	assert.Equal(t, "D = 2024-02-29\n", string(b))
+
+	var back map[string]interface{}
+	assert.NoError(t, toml.Unmarshal(b, &back))
+	_, isDate := back["D"].(toml.LocalDate)
+	assert.True(t, isDate, "round-tripped D should be a LocalDate, got %T", back["D"])
+}
+
 func TestMarshalValidTemporalRoundTrip(t *testing.T) {
 	// Valid boundary values must still marshal and survive a
 	// Marshal -> Unmarshal -> Marshal round trip byte-for-byte.

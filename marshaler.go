@@ -1548,6 +1548,22 @@ func (e *encoderState) appendValue(b []byte, v reflect.Value, opts valueOptions,
 		}
 	}
 
+	// Pointers to temporal types must be dereferenced before the
+	// TextMarshaler check below: a *time.Time reaches appendTextMarshaler
+	// (stdlib MarshalText), which never runs validateTime, so a sub-minute
+	// zone offset would be silently truncated to HH:MM. Dereferencing
+	// here also emits the value as a native TOML date/time instead of a
+	// quoted string.
+	if t.Kind() == reflect.Ptr {
+		switch t.Elem() {
+		case timeType, localDateType, localTimeType, localDateTimeType:
+			if v.IsNil() {
+				return e.appendValue(b, reflect.Zero(t.Elem()), opts, indent)
+			}
+			return e.appendValue(b, v.Elem(), opts, indent)
+		}
+	}
+
 	// A Marshaler reached through a value position (an array element or inline
 	// table member) splices its bytes verbatim. Everything (including the type
 	// check) lives in a separate method so this hot function keeps its default
