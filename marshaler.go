@@ -29,6 +29,7 @@ func Marshal(v interface{}) ([]byte, error) {
 	e := encoderStatePool.Get().(*encoderState)
 	e.Encoder = &enc
 	e.marshalerOn = enc.marshalerInterface
+	e.multilineStringMode = enc.multilineStrings
 	e.buf = e.buf[:0]
 	e.keyStack = e.keyStack[:0]
 	e.lastWasHeader = false
@@ -53,6 +54,7 @@ type Encoder struct {
 	// global settings
 	tablesInline         bool
 	arraysMultiline      bool
+	multilineStrings     MultilineStringMode
 	indentSymbol         string
 	indentTables         bool
 	marshalJSONNumbers   bool
@@ -90,6 +92,42 @@ func (enc *Encoder) SetTablesInline(inline bool) *Encoder {
 //	MyField `multiline:"true"`
 func (enc *Encoder) SetArraysMultiline(multiline bool) *Encoder {
 	enc.arraysMultiline = multiline
+	return enc
+}
+
+// MultilineStringMode selects when the encoder writes a string as a TOML
+// multi-line basic string ("""...""").
+type MultilineStringMode uint8
+
+const (
+	// MultilineStringDefault is the default behavior: strings are encoded as
+	// single-line basic or literal strings, and a field tagged multiline uses a
+	// multi-line basic string only when its value contains a newline.
+	MultilineStringDefault MultilineStringMode = iota
+
+	// MultilineStringWhenNeeded writes every string that contains a newline as
+	// a multi-line basic string, and every other string as a single-line one.
+	MultilineStringWhenNeeded
+
+	// MultilineStringAlways writes every string as a multi-line basic string,
+	// whether or not it contains a newline.
+	MultilineStringAlways
+)
+
+// SetMultilineStrings selects when strings are written as multi-line basic
+// strings. It is the encoder-wide counterpart of the multiline tag:
+//
+//   - MultilineStringDefault leaves the current behavior in place: strings stay
+//     single-line unless their field is tagged multiline and the value contains
+//     a newline;
+//   - MultilineStringWhenNeeded writes every string containing a newline as a
+//     multi-line basic string;
+//   - MultilineStringAlways writes every string as a multi-line basic string.
+//
+// Multi-line strings are never written inside inline tables, where they would
+// break the single-line requirement.
+func (enc *Encoder) SetMultilineStrings(mode MultilineStringMode) *Encoder {
+	enc.multilineStrings = mode
 	return enc
 }
 
@@ -248,6 +286,7 @@ func (enc *Encoder) Encode(v interface{}) error {
 	e := encoderStatePool.Get().(*encoderState)
 	e.Encoder = enc
 	e.marshalerOn = enc.marshalerInterface
+	e.multilineStringMode = enc.multilineStrings
 	e.buf = e.buf[:0]
 	e.keyStack = e.keyStack[:0]
 	e.lastWasHeader = false
@@ -298,15 +337,19 @@ type encoderState struct {
 	// the per-value hot path checks a direct field instead of dereferencing the
 	// embedded *Encoder on every value.
 	marshalerOn bool
+
+	// multilineStringMode mirrors Encoder.multilineStrings for the same reason.
+	multilineStringMode MultilineStringMode
 }
 
 // valueOptions are the encoding options attached to one entry of a table.
 type valueOptions struct {
-	multiline bool
-	inline    bool
-	omitempty bool
-	omitzero  bool
-	commented bool
+	multiline  bool
+	inline     bool
+	singleLine bool
+	omitempty  bool
+	omitzero   bool
+	commented  bool
 	// rawShape is the unstable.Marshaler classification of the entry's value,
 	// resolved at encode time (not from tags). It lives here, in the byte of
 	// padding the booleans already leave, so that entry does not grow and the
@@ -1589,8 +1632,10 @@ func (e *encoderState) appendValue(b []byte, v reflect.Value, opts valueOptions,
 		// contains a newline. Wrapping a single-line value such as "2" in a
 		// """...""" block adds noise without improving readability, so it is
 		// emitted as a regular single-line string instead.
-		if opts.multiline && strings.IndexByte(s, '\n') >= 0 {
-			return e.appendMultilineString(b, s), nil
+		if opts.multiline || e.multilineStringMode != MultilineStringDefault {
+			if !opts.singleLine && (e.multilineStringMode == MultilineStringAlways || strings.IndexByte(s, '\n') >= 0) {
+				return e.appendMultilineString(b, s), nil
+			}
 		}
 		return e.appendString(b, s), nil
 	case reflect.Bool:
@@ -1720,6 +1765,7 @@ func (e *encoderState) appendInlineTable(b []byte, v reflect.Value, indent int) 
 		// would break the single-line requirement.
 		opts := ent.options
 		opts.multiline = false
+		opts.singleLine = true
 		b, err = e.appendValue(b, ent.value, opts, indent)
 		if err != nil {
 			return nil, err
