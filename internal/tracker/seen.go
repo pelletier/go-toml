@@ -73,6 +73,13 @@ type entry struct {
 // guaranteed that all descendants of a node are stored after the node, this
 // speeds up the search process.
 //
+// Documents keep that span short, but one that does not (many keys in a single
+// table, or many tables under a single parent) makes every lookup walk the
+// entries created so far, which costs time quadratic in the number of keys.
+// When the searches of a document start covering more than maxMeanScan entries
+// each, the tracker builds index and looks names up there instead, which keeps
+// the cost of a key from growing with the size of the document.
+//
 // When encountering [[array tables]], the descendants of that node are removed
 // to allow that branch of the tree to be "rediscovered". To maintain the
 // invariant above, the deletion process needs to keep the order of entries.
@@ -81,10 +88,38 @@ type SeenTracker struct {
 	entries      []entry
 	currentTable int32
 
+	// index maps the id of an entry to the ids of its named children, by name.
+	// It is nil until the searches of a document turn out to be long, and is
+	// kept up to date by create and clear from then on.
+	index map[int32]map[string]int32
+
+	// scanned is how many entries the searches have covered so far, and
+	// searches is how many of them there have been.
+	scanned  int
+	searches int
+
+	// names interns the strings index uses for keys, so that a name repeated
+	// under several parents is only converted once.
+	names map[string]string
+
 	// scratch buffers for clear()
 	removedBuf []bool
 	remapBuf   []int32
 }
+
+const (
+	// maxMeanScan is how many entries a search may cover on average before the
+	// tracker stops searching and builds index. It bounds the cost of checking
+	// a key to a constant, and the documents met in practice stay an order of
+	// magnitude below it: the keys of a table are found within a few tens of
+	// entries of it, whereas a table holding thousands of them needs thousands.
+	maxMeanScan = 512
+
+	// scanWarmup is how many entries the searches must have covered before the
+	// mean is worth looking at. It keeps the index out of small documents, for
+	// which the searches cost little however long they are.
+	scanWarmup = 1 << 20
+)
 
 // Reset brings the tracker to its initial state, with just a root table, so
 // that it can be reused across documents.
@@ -99,12 +134,34 @@ func (s *SeenTracker) reset() {
 		kind:   tableKind,
 	})
 	s.currentTable = 0
+	s.index = nil
+	s.scanned = 0
+	s.searches = 0
+	s.names = nil
 }
 
 // find returns the id of the entry with the given parent and name, or -1.
 // Anonymous entries are never returned.
 func (s *SeenTracker) find(parent int32, name []byte) int32 {
+	if s.index == nil {
+		if s.scanned < scanWarmup || s.scanned < s.searches*maxMeanScan {
+			return s.scan(parent, name)
+		}
+		s.buildIndex()
+	}
+	children := s.index[parent]
+	if id, ok := children[string(name)]; ok { // does not allocate
+		return id
+	}
+	return -1
+}
+
+// scan searches the entries for the one with the given parent and name, and
+// records the span it had to consider.
+func (s *SeenTracker) scan(parent int32, name []byte) int32 {
 	// Children always appear after their parent.
+	s.scanned += len(s.entries) - int(parent)
+	s.searches++
 	for i := int(parent) + 1; i < len(s.entries); i++ {
 		e := &s.entries[i]
 		if e.parent == parent && e.kind != anonymousKind && bytes.Equal(e.name, name) {
@@ -112,6 +169,72 @@ func (s *SeenTracker) find(parent int32, name []byte) int32 {
 		}
 	}
 	return -1
+}
+
+// buildIndex records every entry seen so far in index. A named entry is only
+// ever created after a find that missed, so a given (parent, name) pair is
+// recorded once and a lookup returns the entry a search would have found.
+func (s *SeenTracker) buildIndex() {
+	s.index = make(map[int32]map[string]int32, 4)
+	s.names = make(map[string]string, 4)
+	for i := range s.entries {
+		s.indexEntry(int32(i)) //nolint:gosec // entry counts are bounded by document size
+	}
+}
+
+// indexEntry records an entry under its parent in index. The root and the
+// anonymous entries are left out: they have no name to be found by.
+func (s *SeenTracker) indexEntry(id int32) {
+	e := &s.entries[id]
+	if e.kind == anonymousKind || e.parent < 0 {
+		return
+	}
+	children := s.index[e.parent]
+	if children == nil {
+		children = make(map[string]int32, 4)
+		s.index[e.parent] = children
+	}
+	children[s.intern(e.name)] = id
+}
+
+// intern returns name as a string, reusing the one kept for an equal name if
+// there is one. Documents repeat key names, so this keeps the number of
+// strings index allocates down to the number of distinct names.
+func (s *SeenTracker) intern(name []byte) string {
+	if interned, ok := s.names[string(name)]; ok { // does not allocate
+		return interned
+	}
+	interned := string(name)
+	s.names[interned] = interned
+	return interned
+}
+
+// unindexEntry removes from index an entry clear is deleting, together with
+// the children recorded under its id. The parent of a deleted entry is either
+// the entry clear was called on, which never moves, or another deleted entry,
+// whose children are gone already, so its id is still the one index uses.
+func (s *SeenTracker) unindexEntry(id int32, e *entry) {
+	delete(s.index, id)
+	if e.kind == anonymousKind || e.parent < 0 {
+		return
+	}
+	delete(s.index[e.parent], string(e.name)) // does not allocate
+}
+
+// reindexEntry updates index after clear moved an entry to newID: the children
+// recorded under its old id follow it, and its own slot in its parent's
+// children is retargeted. e.parent is already renumbered, and a parent always
+// moves before its children, so both maps are where this expects them. No name
+// is recorded under a new key, so none is copied.
+func (s *SeenTracker) reindexEntry(oldID, newID int32, e *entry) {
+	if children := s.index[oldID]; children != nil {
+		s.index[newID] = children
+		delete(s.index, oldID)
+	}
+	if e.kind == anonymousKind || e.parent < 0 {
+		return
+	}
+	s.index[e.parent][string(e.name)] = newID
 }
 
 // create appends a new entry and returns its id.
@@ -123,6 +246,9 @@ func (s *SeenTracker) create(parent int32, name []byte, kind keyKind, explicit b
 		explicit: explicit,
 		name:     name,
 	})
+	if s.index != nil {
+		s.indexEntry(id)
+	}
 	return id
 }
 
@@ -141,11 +267,15 @@ func (s *SeenTracker) clear(id int32) {
 		removed[i] = false
 	}
 
+	indexed := s.index != nil
 	n := int32(0)
 	for i := 0; i < len(s.entries); i++ {
 		parent := s.entries[i].parent
 		if parent >= 0 && (parent == id && s.entries[i].kind != invalidKind || removed[parent]) {
 			removed[i] = true
+			if indexed {
+				s.unindexEntry(int32(i), &s.entries[i]) //nolint:gosec // entry counts are bounded by document size
+			}
 			continue
 		}
 		remap[i] = n
@@ -153,6 +283,9 @@ func (s *SeenTracker) clear(id int32) {
 			e := s.entries[i]
 			e.parent = remap[e.parent]
 			s.entries[n] = e
+			if indexed {
+				s.reindexEntry(int32(i), n, &s.entries[n]) //nolint:gosec // entry counts are bounded by document size
+			}
 		}
 		n++
 	}

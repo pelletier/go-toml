@@ -2,6 +2,7 @@ package benchmark_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -98,6 +99,27 @@ func BenchmarkUnmarshal(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			d := map[string]interface{}{}
 			err := toml.Unmarshal(hugoFrontMatterbytes, &d)
+			if err != nil {
+				b.Error(err)
+			}
+		}
+	})
+
+	// Keys of one table are checked against every key already seen in it, so a
+	// table with many of them is where that check shows up.
+	b.Run("ManyKeysInOneTable", func(b *testing.B) {
+		var doc bytes.Buffer
+		for i := 0; i < 20000; i++ {
+			fmt.Fprintf(&doc, "key%07d = %d\n", i, i)
+		}
+		docBytes := doc.Bytes()
+
+		b.SetBytes(int64(len(docBytes)))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			d := map[string]interface{}{}
+			err := toml.Unmarshal(docBytes, &d)
 			if err != nil {
 				b.Error(err)
 			}
