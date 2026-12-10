@@ -2249,6 +2249,33 @@ func TestMarshalRejectsLossyTemporalPointer(t *testing.T) {
 	}
 }
 
+func TestMarshalRejectsNilTemporalPointer(t *testing.T) {
+	// A nil temporal pointer has no value to emit: substituting the zero
+	// value would fabricate a real date for *time.Time
+	// (0001-01-01T00:00:00Z) while a nil *LocalDate errored through its
+	// zero value (month 0), so the two disagreed. Both now error the
+	// same way instead of inventing data. (Nil pointers in struct fields
+	// are skipped before reaching here, and nil map values are replaced
+	// with their zero value by the general map handling, so this only
+	// arises in slices and other value positions.)
+	examples := []struct {
+		desc string
+		v    interface{}
+	}{
+		{"nil *time.Time in slice", map[string]interface{}{"v": []*time.Time{nil}}},
+		{"nil *LocalDate in slice", map[string]interface{}{"v": []*toml.LocalDate{nil}}},
+		{"nil *LocalTime in slice", map[string]interface{}{"v": []*toml.LocalTime{nil}}},
+		{"nil *LocalDateTime in slice", map[string]interface{}{"v": []*toml.LocalDateTime{nil}}},
+	}
+	for _, e := range examples {
+		t.Run(e.desc, func(t *testing.T) {
+			_, err := toml.Marshal(e.v)
+			assert.Error(t, err, "expected Marshal to reject %s", e.desc)
+			assert.True(t, strings.Contains(err.Error(), "cannot encode nil"), "error %q should mention nil", err)
+		})
+	}
+}
+
 func TestMarshalPointerTemporalEmitsNativeType(t *testing.T) {
 	// A temporal behind a pointer used to be emitted as a quoted string
 	// ('2024-02-29'), so a generic consumer saw a string where the direct

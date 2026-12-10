@@ -1554,11 +1554,17 @@ func (e *encoderState) appendValue(b []byte, v reflect.Value, opts valueOptions,
 	// zone offset would be silently truncated to HH:MM. Dereferencing
 	// here also emits the value as a native TOML date/time instead of a
 	// quoted string.
+	//
+	// A nil pointer errors instead of substituting the zero value: the
+	// zero time.Time (0001-01-01T00:00:00Z) would decode back as a real
+	// date the caller never set, while a nil *LocalDate already errored
+	// through its zero value (month 0). Erroring for both keeps the
+	// behavior consistent across temporal types.
 	if t.Kind() == reflect.Ptr {
 		switch t.Elem() {
 		case timeType, localDateType, localTimeType, localDateTimeType:
 			if v.IsNil() {
-				return e.appendValue(b, reflect.Zero(t.Elem()), opts, indent)
+				return nil, fmt.Errorf("toml: cannot encode nil %s", t)
 			}
 			return e.appendValue(b, v.Elem(), opts, indent)
 		}
