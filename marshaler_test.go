@@ -2160,6 +2160,40 @@ func TestMarshalRejectsInvalidTemporal(t *testing.T) {
 	}
 }
 
+func TestMarshalRejectsInvalidTemporalViaTextMarshaler(t *testing.T) {
+	// Temporal values reached through encoding.TextMarshaler instead of the
+	// encoder's special cases — pointers and map keys — must be rejected
+	// just like direct values. Before MarshalText validated its receiver, a
+	// *LocalDate pointing at the zero value was emitted as the string
+	// '0000-00-00' (a document the parser rejects), and a *LocalTime with
+	// Precision > 9 panicked.
+	zeroDate := toml.LocalDate{}
+	badTime := toml.LocalTime{Hour: 1, Minute: 2, Second: 3, Precision: 10}
+	badDateTime := toml.LocalDateTime{
+		LocalDate: toml.LocalDate{Year: 2024, Month: 13, Day: 5},
+		LocalTime: toml.LocalTime{Hour: 1},
+	}
+
+	examples := []struct {
+		desc     string
+		v        interface{}
+		contains string
+	}{
+		{"pointer to zero local date", struct{ V *toml.LocalDate }{V: &zeroDate}, "month 0"},
+		{"pointer to local time precision above 9", struct{ V *toml.LocalTime }{V: &badTime}, "precision 10"},
+		{"pointer to invalid local date-time", struct{ V *toml.LocalDateTime }{V: &badDateTime}, "month 13"},
+		{"zero local date as map key", map[toml.LocalDate]string{zeroDate: "x"}, "month 0"},
+	}
+
+	for _, e := range examples {
+		t.Run(e.desc, func(t *testing.T) {
+			b, err := toml.Marshal(e.v)
+			assert.Error(t, err, "expected Marshal to reject %s, got %q", e.desc, string(b))
+			assert.True(t, strings.Contains(err.Error(), e.contains), "error %q should mention %q", err, e.contains)
+		})
+	}
+}
+
 func TestMarshalRejectsLossyTemporal(t *testing.T) {
 	// These reparse successfully but to a *different* value, so an unvalidated
 	// encoder corrupts data silently. Marshal must error rather than emit them.
@@ -2183,6 +2217,79 @@ func TestMarshalRejectsLossyTemporal(t *testing.T) {
 			assert.True(t, strings.Contains(err.Error(), e.contains), "error %q should mention %q", err, e.contains)
 		})
 	}
+}
+
+func TestMarshalRejectsLossyTemporalPointer(t *testing.T) {
+	// A temporal behind a pointer used to bypass validation entirely:
+	// *time.Time reached appendTextMarshaler (stdlib MarshalText), so
+	// validateTime never ran and a sub-minute zone offset was silently
+	// truncated to HH:MM. Pointers to temporal types must be dereferenced
+	// into the validating cases first.
+	lossy := time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("", 3661))
+	subMinute := time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("", 30))
+	farFuture := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	examples := []struct {
+		desc     string
+		v        interface{}
+		contains string
+	}{
+		{"pointer zone offset drops seconds", struct{ V *time.Time }{V: &lossy}, "not aligned to a whole minute"},
+		{"pointer sub-minute zone offset collapses to utc", struct{ V *time.Time }{V: &subMinute}, "not aligned to a whole minute"},
+		{"pointer in slice", map[string]interface{}{"v": []*time.Time{&lossy}}, "not aligned to a whole minute"},
+		{"pointer as map value", map[string]*time.Time{"v": &lossy}, "not aligned to a whole minute"},
+		{"pointer year 10000 reports repo range error", struct{ V *time.Time }{V: &farFuture}, "year 10000"},
+	}
+	for _, e := range examples {
+		t.Run(e.desc, func(t *testing.T) {
+			b, err := toml.Marshal(e.v)
+			assert.Error(t, err, "expected Marshal to reject %s, got %q", e.desc, string(b))
+			assert.True(t, strings.Contains(err.Error(), e.contains), "error %q should mention %q", err, e.contains)
+		})
+	}
+}
+
+func TestMarshalRejectsNilTemporalPointer(t *testing.T) {
+	// A nil temporal pointer has no value to emit: substituting the zero
+	// value would fabricate a real date for *time.Time
+	// (0001-01-01T00:00:00Z) while a nil *LocalDate errored through its
+	// zero value (month 0), so the two disagreed. Both now error the
+	// same way instead of inventing data. (Nil pointers in struct fields
+	// are skipped before reaching here, and nil map values are replaced
+	// with their zero value by the general map handling, so this only
+	// arises in slices and other value positions.)
+	examples := []struct {
+		desc string
+		v    interface{}
+	}{
+		{"nil *time.Time in slice", map[string]interface{}{"v": []*time.Time{nil}}},
+		{"nil *LocalDate in slice", map[string]interface{}{"v": []*toml.LocalDate{nil}}},
+		{"nil *LocalTime in slice", map[string]interface{}{"v": []*toml.LocalTime{nil}}},
+		{"nil *LocalDateTime in slice", map[string]interface{}{"v": []*toml.LocalDateTime{nil}}},
+	}
+	for _, e := range examples {
+		t.Run(e.desc, func(t *testing.T) {
+			_, err := toml.Marshal(e.v)
+			assert.Error(t, err, "expected Marshal to reject %s", e.desc)
+			assert.True(t, strings.Contains(err.Error(), "cannot encode nil"), "error %q should mention nil", err)
+		})
+	}
+}
+
+func TestMarshalPointerTemporalEmitsNativeType(t *testing.T) {
+	// A temporal behind a pointer used to be emitted as a quoted string
+	// ('2024-02-29'), so a generic consumer saw a string where the direct
+	// value gives a date. Dereferencing into the validating cases emits
+	// the native TOML type instead.
+	d := toml.LocalDate{Year: 2024, Month: 2, Day: 29}
+	b, err := toml.Marshal(struct{ D *toml.LocalDate }{D: &d})
+	assert.NoError(t, err)
+	assert.Equal(t, "D = 2024-02-29\n", string(b))
+
+	var back map[string]interface{}
+	assert.NoError(t, toml.Unmarshal(b, &back))
+	_, isDate := back["D"].(toml.LocalDate)
+	assert.True(t, isDate, "round-tripped D should be a LocalDate, got %T", back["D"])
 }
 
 func TestMarshalValidTemporalRoundTrip(t *testing.T) {
