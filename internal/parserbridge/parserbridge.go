@@ -1,5 +1,5 @@
 // Package parserbridge exposes the unstable parser's non-AST scanners to the
-// root toml package without making them part of the unstable public API.
+// rest of the module without making them part of the unstable public API.
 //
 // The fused generic-decode fast path needs to scan keys, scalars and comments
 // (and parse container values into the arena) without going through the
@@ -8,12 +8,12 @@
 // they have to live in the unstable package; but they are an implementation
 // detail of the decoder, not something we want to commit to in the public API.
 //
-// The unstable package populates these variables in its init; the toml package
-// reads them. The parser is passed as an any (it is always an *unstable.Parser)
-// and the scalar kind is an int (it is always an unstable.Kind) so that this
-// package imports neither unstable nor toml, avoiding an import cycle. Passing
-// a pointer through an interface does not allocate, so the fused path keeps its
-// allocation profile.
+// The unstable package populates these variables in its init; the toml and
+// unstable/edit packages read them. The parser is passed as an any (it is
+// always an *unstable.Parser) and the scalar kind is an int (it is always an
+// unstable.Kind) so that this package imports neither unstable nor toml,
+// avoiding an import cycle. Passing a pointer through an interface does not
+// allocate, so the fused path keeps its allocation profile.
 package parserbridge
 
 var (

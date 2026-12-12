@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	toml "github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/internal/parserbridge"
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
@@ -29,7 +30,8 @@ type splice struct {
 // end of the section of the closest existing parent table, under a new
 // [table] header or dotted keys as appropriate. Values are rendered like
 // toml.Marshal would, in inline (single-line) form; pass an
-// unstable.RawMessage to use an exact TOML representation instead.
+// unstable.RawMessage holding a single TOML value to use an exact
+// representation instead.
 //
 // Setting a path that designates an existing table or array of tables is an
 // error: Set never silently discards parts of the document. Delete first to
@@ -399,12 +401,15 @@ func renderKVLine(name string, value interface{}) ([]byte, error) {
 }
 
 // renderValue renders the bare TOML representation of a value. An
-// unstable.RawMessage is used as-is.
+// unstable.RawMessage is used as-is, once checked to hold a single value.
 func (d *Document) renderValue(value interface{}) ([]byte, error) {
 	if raw, ok := value.(unstable.RawMessage); ok {
 		raw = bytes.TrimSpace(raw)
 		if len(raw) == 0 {
 			return nil, errors.New("toml/edit: raw value is empty")
+		}
+		if err := checkRawValue(raw); err != nil {
+			return nil, err
 		}
 		return bytes.Clone(raw), nil
 	}
@@ -417,6 +422,26 @@ func (d *Document) renderValue(value interface{}) ([]byte, error) {
 		return nil, errors.New("toml/edit: internal error: unexpected encoder output for value")
 	}
 	return line[len(prefix) : len(line)-1], nil
+}
+
+// checkRawValue verifies that raw holds exactly one TOML value, the way the
+// encoder checks the bytes an unstable.Marshaler returns before splicing them
+// into a value position. Bytes that continue past the value express
+// expressions, array elements or inline table members of their own, which the
+// post-edit validation cannot tell apart from content the caller asked for:
+// replacing the value of `a = 0` with "1\nx = 2" leaves a valid document that
+// also defines x.
+func checkRawValue(raw []byte) error {
+	p := &unstable.Parser{}
+	p.Reset(raw)
+	_, rest, err := parserbridge.ParseValue(p, raw)
+	if err != nil {
+		return fmt.Errorf("toml/edit: raw value is not a TOML value: %w", err)
+	}
+	if extra := bytes.TrimSpace(rest); len(extra) > 0 {
+		return fmt.Errorf("toml/edit: raw value must be a single TOML value, with %q left over", extra)
+	}
+	return nil
 }
 
 // renderInlineKV renders a `dotted.key = value` fragment without a line

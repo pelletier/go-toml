@@ -632,6 +632,58 @@ func TestRawMessage(t *testing.T) {
 	}
 }
 
+// A raw value must hold exactly one TOML value: bytes continuing past it are
+// spliced into the document as expressions, array elements or inline table
+// members of their own.
+func TestRawMessageSingleValue(t *testing.T) {
+	rejected := []struct {
+		name string
+		doc  string
+		key  []string
+		raw  string
+	}{
+		{"newline adds a key-value", "a = 1\n", []string{"a"}, "1\nx = 2"},
+		{"newline adds a table", "a = 1\n", []string{"a"}, "1\n[t]\nx = 2"},
+		{"comma adds an array element", "a = [1]\n", []string{"a", "0"}, "1, 2"},
+		{"comma adds an inline table member", "a = {k = 1}\n", []string{"a", "k"}, "1, x = 2"},
+		{"trailing comment", "a = 1\n", []string{"a"}, "1 # c"},
+		{"not a value at all", "a = 1\n", []string{"a"}, "x = 2"},
+	}
+	for _, test := range rejected {
+		t.Run(test.name, func(t *testing.T) {
+			d := mustParse(t, test.doc)
+			if err := d.Set(test.key, unstable.RawMessage(test.raw)); err == nil {
+				t.Errorf("Set(%q, %q) = nil, want an error", test.key, test.raw)
+			}
+			if got := d.String(); got != test.doc {
+				t.Errorf("document changed by a rejected edit: got %q, want %q", got, test.doc)
+			}
+		})
+	}
+
+	// Single values that span several lines on their own stay accepted.
+	accepted := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"multiline basic string", "\"\"\"\nhi\n\"\"\"", "a = \"\"\"\nhi\n\"\"\"\n"},
+		{"multiline array", "[\n  1,\n  2,\n]", "a = [\n  1,\n  2,\n]\n"},
+		{"inline table", "{k = 1}", "a = {k = 1}\n"},
+	}
+	for _, test := range accepted {
+		t.Run(test.name, func(t *testing.T) {
+			d := mustParse(t, "a = 1\n")
+			if err := d.Set([]string{"a"}, unstable.RawMessage(test.raw)); err != nil {
+				t.Fatalf("Set(a, %q): %v", test.raw, err)
+			}
+			if got := d.String(); got != test.want {
+				t.Errorf("got %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestGetIndexes(t *testing.T) {
 	d := mustParse(t, "arr = [1, [2, 3]]\n\n[[s]]\nv = 'a'\n\n[[s]]\nv = 'b'\n")
 	tests := []struct {
