@@ -26,11 +26,11 @@
 // Values passed to Set are rendered with the same encoder as toml.Marshal,
 // in inline (single-line) form. To control the exact TOML representation
 // (formatting, multi-line strings, ...), pass an unstable.RawMessage: its
-// bytes are used verbatim as the value. New tables created by Set get their
-// own [header] section, appended after the section of their closest existing
-// parent; dotted keys are used instead when the parent was defined with
-// dotted keys or lives inside an array-of-tables element (where a new header
-// would attach to the wrong element).
+// bytes must hold exactly one TOML value, and are used verbatim. New tables
+// created by Set get their own [header] section, appended after the section
+// of their closest existing parent; dotted keys are used instead when the
+// parent was defined with dotted keys or lives inside an array-of-tables
+// element (where a new header would attach to the wrong element).
 //
 // Setting a path that designates an existing table or array of tables is an
 // error: Set never silently discards parts of the document. Delete it first
