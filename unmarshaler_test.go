@@ -6132,3 +6132,21 @@ func TestIssue1109_TextUnmarshalerDateTimeKinds(t *testing.T) {
 		assert.Equal(t, time.Date(2021, 3, 30, 0, 0, 0, 0, time.Local), x.V)
 	})
 }
+
+// TOML integers may be written with hex/octal/binary prefixes. When such a
+// value is decoded into a float field it must be accepted just like the
+// equivalent plain decimal (issue #1127).
+func TestUnmarshalPrefixedIntegerIntoFloat(t *testing.T) {
+	for _, doc := range []string{"a = 16", "a = 0x10", "a = 0o20", "a = 0b10000", "a = 1_6", "a = +16"} {
+		t.Run(doc, func(t *testing.T) {
+			var f struct{ A float64 }
+			err := toml.Unmarshal([]byte(doc), &f)
+			if err != nil {
+				t.Fatalf("Unmarshal(%q): unexpected error: %v", doc, err)
+			}
+			if f.A != 16 {
+				t.Fatalf("Unmarshal(%q): got %v, want 16", doc, f.A)
+			}
+		})
+	}
+}

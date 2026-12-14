@@ -132,6 +132,22 @@ func parseFloat(b []byte) (float64, error) {
 		}
 	}
 
+	// TOML permits hexadecimal, octal and binary integer literals. When such a
+	// value is decoded into a float target it still has to be read as an
+	// integer with its base prefix honored; strconv.ParseFloat only accepts
+	// base-10 floats and would reject "0x10", "0o20" and "0b10000" (issue
+	// #1127). Decode via the integer parser and convert the result.
+	if len(b) > 2 && b[0] == '0' {
+		switch b[1] {
+		case 'x', 'o', 'b':
+			v, err := parseInteger(b)
+			if err != nil {
+				return 0, err
+			}
+			return float64(v), nil
+		}
+	}
+
 	// Fast path: a plain decimal whose significand fits in 53 bits and whose
 	// base-10 exponent is within [-22, 22] is parsed exactly with a single
 	// rounding (Clinger's method) straight from the bytes, with no string
