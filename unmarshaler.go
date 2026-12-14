@@ -1294,6 +1294,21 @@ func hasUnmarshaler(v reflect.Value) bool {
 // makeMapKey converts a TOML key into a value usable as the given map key
 // type.
 func makeMapKey(kt reflect.Type, name string) (reflect.Value, error) {
+	// A named scalar type (e.g. `type Secret string`) may implement
+	// encoding.TextUnmarshaler. Probe for it before the kind-based
+	// assignments below, which would otherwise convert the raw key text
+	// directly and skip UnmarshalText (issue #1131). This mirrors the
+	// value-side fix from #1109. Ptr and default branches keep their own
+	// handling, so limit this to named predefined scalar kinds.
+	if predeclaredScalarType[kt.Kind()] != nil && mayImplementTextUnmarshaler(kt) {
+		k := reflect.New(kt).Elem()
+		if ok, err := tryTextUnmarshaler(k, []byte(name)); ok {
+			if err != nil {
+				return reflect.Value{}, fmt.Errorf("toml: error unmarshaling map key %q: %w", name, err)
+			}
+			return k, nil
+		}
+	}
 	switch kt.Kind() {
 	case reflect.String:
 		return reflect.ValueOf(name).Convert(kt), nil

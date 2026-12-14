@@ -6132,3 +6132,74 @@ func TestIssue1109_TextUnmarshalerDateTimeKinds(t *testing.T) {
 		assert.Equal(t, time.Date(2021, 3, 30, 0, 0, 0, 0, time.Local), x.V)
 	})
 }
+
+// Issue #1131: the map-key counterpart of #1109. A named scalar type used as
+// a map key (e.g. `type Secret string`) that implements encoding.TextUnmarshaler
+// must have UnmarshalText called. The kind-based assignments in makeMapKey
+// bypassed it because the TextUnmarshaler probe only lived in the default and
+// pointer branches.
+func TestIssue1131_TextUnmarshalerNamedScalarMapKeys(t *testing.T) {
+	t.Run("string key", func(t *testing.T) {
+		var x map[textScalarStr1109]string
+		assert.NoError(t, toml.Unmarshal([]byte(`raw = "value"`), &x))
+		assert.Equal(t, "value", x[textScalarStr1109("text:raw")])
+	})
+
+	t.Run("integer key", func(t *testing.T) {
+		var x map[textScalarInt1109]string
+		assert.NoError(t, toml.Unmarshal([]byte(`42 = "value"`), &x))
+		assert.Equal(t, "value", x[textScalarInt1109(1042)])
+	})
+
+	t.Run("uint key", func(t *testing.T) {
+		var x map[textScalarUint1109]string
+		assert.NoError(t, toml.Unmarshal([]byte(`3 = "value"`), &x))
+		assert.Equal(t, "value", x[textScalarUint1109(4)])
+	})
+
+	t.Run("float key", func(t *testing.T) {
+		var x map[textScalarFloat1109]string
+		assert.NoError(t, toml.Unmarshal([]byte(`"1.5" = "value"`), &x))
+		assert.Equal(t, "value", x[textScalarFloat1109(15)])
+	})
+
+	// A named scalar key without TextUnmarshaler must keep decoding natively.
+	t.Run("named scalar without TextUnmarshaler decodes natively", func(t *testing.T) {
+		type S string
+		var x map[S]string
+		assert.NoError(t, toml.Unmarshal([]byte(`raw = "value"`), &x))
+		assert.Equal(t, "value", x[S("raw")])
+	})
+
+	// Predeclared scalar keys must remain unaffected.
+	t.Run("predeclared string key", func(t *testing.T) {
+		var x map[string]string
+		assert.NoError(t, toml.Unmarshal([]byte(`raw = "value"`), &x))
+		assert.Equal(t, "value", x["raw"])
+	})
+
+	t.Run("UnmarshalText error is reported", func(t *testing.T) {
+		var x map[textScalarErr1109]string
+		err := toml.Unmarshal([]byte(`raw = "value"`), &x)
+		assert.Error(t, err)
+		assert.True(t, strings.Contains(err.Error(), "boom"), "error %q should mention the UnmarshalText failure", err)
+	})
+}
+
+// TOML integers may be written with hex/octal/binary prefixes. When such a
+// value is decoded into a float field it must be accepted just like the
+// equivalent plain decimal (issue #1127).
+func TestUnmarshalPrefixedIntegerIntoFloat(t *testing.T) {
+	for _, doc := range []string{"a = 16", "a = 0x10", "a = 0o20", "a = 0b10000", "a = 1_6", "a = +16"} {
+		t.Run(doc, func(t *testing.T) {
+			var f struct{ A float64 }
+			err := toml.Unmarshal([]byte(doc), &f)
+			if err != nil {
+				t.Fatalf("Unmarshal(%q): unexpected error: %v", doc, err)
+			}
+			if f.A != 16 {
+				t.Fatalf("Unmarshal(%q): got %v, want 16", doc, f.A)
+			}
+		})
+	}
+}
