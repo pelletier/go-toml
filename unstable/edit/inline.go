@@ -215,15 +215,26 @@ func (d *Document) inlineSetSplice(n *unstable.Node, ns span, key []string, from
 				pathString(key), idx, pathString(key[:from]), len(elems))
 		}
 		if idx == len(elems) {
-			// Append; the remaining key parts wrap the value in tables.
-			v := value
-			rest := key[from+1:]
-			for j := len(rest) - 1; j >= 0; j-- {
-				v = map[string]interface{}{rest[j]: v}
-			}
-			raw, err := d.renderValue(v)
+			// Append; the remaining key parts wrap the value in tables. The leaf is
+			// rendered on its own and then wrapped in text, so an unstable.RawMessage
+			// keeps its exact bytes: wrapped in a map it reached the encoder as a byte
+			// slice and came out as an array of numbers.
+			raw, err := d.renderValue(value)
 			if err != nil {
 				return splice{}, err
+			}
+			for j := len(key) - 1; j > from; j-- {
+				k, err := d.renderKeyPath(key[j : j+1])
+				if err != nil {
+					return splice{}, err
+				}
+				wrapped := make([]byte, 0, len(k)+len(raw)+5)
+				wrapped = append(wrapped, '{')
+				wrapped = append(wrapped, k...)
+				wrapped = append(wrapped, " = "...)
+				wrapped = append(wrapped, raw...)
+				wrapped = append(wrapped, '}')
+				raw = wrapped
 			}
 			return d.containerInsert(ns, elemSpans(elems), raw), nil
 		}
