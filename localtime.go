@@ -58,7 +58,14 @@ func (d LocalTime) String() string {
 	s := fmt.Sprintf("%02d:%02d:%02d", d.Hour, d.Minute, d.Second)
 
 	if d.Precision > 0 {
-		s += fmt.Sprintf(".%09d", d.Nanosecond)[:d.Precision+1]
+		// The nanosecond fraction has at most 9 digits. Precision is an
+		// exported field with no enforced range, so clamp it here: a value
+		// above 9 would slice past the fraction and panic.
+		precision := d.Precision
+		if precision > 9 {
+			precision = 9
+		}
+		s += fmt.Sprintf(".%09d", d.Nanosecond)[:precision+1]
 	} else if d.Nanosecond > 0 {
 		// Nanoseconds are specified, but precision is not provided. Use the
 		// minimum.
