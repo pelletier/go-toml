@@ -123,3 +123,25 @@ func TestLocalDateTime_UnmarshalMarshalText(t *testing.T) {
 	err = d.UnmarshalText([]byte("2021-06-08 20:12:01.000000002 bad"))
 	assert.Error(t, err)
 }
+
+// The nanosecond fraction has at most 9 digits. Precision is an exported field
+// with no enforced range; a value above 9 used to panic in String (issue #1150).
+func TestLocalTime_String_PrecisionClamp(t *testing.T) {
+	for _, tc := range []struct {
+		precision int
+		want      string
+	}{
+		{-1, "01:02:03.123456789"}, // Negative precision falls back to the minimum digits
+		{0, "01:02:03.123456789"},  // Precision=0 with nanos -> minimum digits
+		{2, "01:02:03.12"},
+		{9, "01:02:03.123456789"},
+		{10, "01:02:03.123456789"},
+		{100, "01:02:03.123456789"},
+	} {
+		lt := toml.LocalTime{Hour: 1, Minute: 2, Second: 3, Nanosecond: 123456789, Precision: tc.precision}
+		got := lt.String()
+		if got != tc.want {
+			t.Errorf("Precision=%d: got %q, want %q", tc.precision, got, tc.want)
+		}
+	}
+}
