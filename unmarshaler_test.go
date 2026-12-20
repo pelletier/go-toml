@@ -6132,3 +6132,172 @@ func TestIssue1109_TextUnmarshalerDateTimeKinds(t *testing.T) {
 		assert.Equal(t, time.Date(2021, 3, 30, 0, 0, 0, 0, time.Local), x.V)
 	})
 }
+
+func TestUnmarshalArrayTableInMapFixedArray(t *testing.T) {
+	type sub struct {
+		Val int `toml:"val"`
+	}
+	type item struct {
+		Name string `toml:"name"`
+		Sub  sub    `toml:"sub"`
+	}
+
+	t.Run("top-level map of fixed arrays", func(t *testing.T) {
+		doc := `
+[[k]]
+name = "first"
+
+[[k]]
+name = "second"
+`
+		var m map[string][2]item
+		assert.NoError(t, toml.Unmarshal([]byte(doc), &m))
+		assert.Equal(t, [2]item{{Name: "first"}, {Name: "second"}}, m["k"])
+	})
+
+	t.Run("nested map with subtables", func(t *testing.T) {
+		doc := `
+[[m.k]]
+name = "first"
+[m.k.sub]
+val = 10
+
+[[m.k]]
+name = "second"
+[m.k.sub]
+val = 20
+`
+		var root struct {
+			M map[string][2]item `toml:"m"`
+		}
+		assert.NoError(t, toml.Unmarshal([]byte(doc), &root))
+		assert.Equal(t, [2]item{
+			{Name: "first", Sub: sub{Val: 10}},
+			{Name: "second", Sub: sub{Val: 20}},
+		}, root.M["k"])
+	})
+
+	t.Run("pointer elements", func(t *testing.T) {
+		doc := `
+[[k]]
+name = "first"
+
+[[k]]
+name = "second"
+`
+		var m map[string][2]*item
+		assert.NoError(t, toml.Unmarshal([]byte(doc), &m))
+		assert.Equal(t, &item{Name: "first"}, m["k"][0])
+		assert.Equal(t, &item{Name: "second"}, m["k"][1])
+	})
+
+	t.Run("pre-existing map entry clears selected slot and preserves remaining slots", func(t *testing.T) {
+		doc := `
+[[k]]
+name = "updated"
+`
+		m := map[string][2]item{
+			"k": {
+				{Name: "old0", Sub: sub{Val: 99}},
+				{Name: "old1", Sub: sub{Val: 42}},
+			},
+		}
+		assert.NoError(t, toml.Unmarshal([]byte(doc), &m))
+		assert.Equal(t, [2]item{
+			{Name: "updated"},
+			{Name: "old1", Sub: sub{Val: 42}},
+		}, m["k"])
+	})
+
+	t.Run("integer map keys", func(t *testing.T) {
+		doc := `
+[[1]]
+name = "one"
+
+[[1]]
+name = "two"
+`
+		var m map[int][2]item
+		assert.NoError(t, toml.Unmarshal([]byte(doc), &m))
+		assert.Equal(t, [2]item{{Name: "one"}, {Name: "two"}}, m[1])
+	})
+
+	t.Run("nested map-held fixed arrays", func(t *testing.T) {
+		doc := `
+[[a]]
+[[a.b]]
+name = "x"
+[[a.b]]
+name = "y"
+`
+		var m map[string][2]map[string][2]item
+		assert.NoError(t, toml.Unmarshal([]byte(doc), &m))
+		assert.Equal(t, [2]item{{Name: "x"}, {Name: "y"}}, m["a"][0]["b"])
+	})
+
+	t.Run("map and interface elements", func(t *testing.T) {
+		doc := `
+[[k]]
+x = 1
+
+[[k]]
+x = 2
+`
+		var mm map[string][2]map[string]int
+		assert.NoError(t, toml.Unmarshal([]byte(doc), &mm))
+		assert.Equal(t, [2]map[string]int{{"x": 1}, {"x": 2}}, mm["k"])
+
+		var mi map[string][2]interface{}
+		assert.NoError(t, toml.Unmarshal([]byte(doc), &mi))
+		assert.Equal(t, [2]interface{}{
+			map[string]interface{}{"x": int64(1)},
+			map[string]interface{}{"x": int64(2)},
+		}, mi["k"])
+	})
+
+	t.Run("array too small returns DecodeError", func(t *testing.T) {
+		doc := "[[k]]\nname = \"a\"\n[[k]]\nname = \"b\"\n[[k]]\nname = \"c\"\n"
+		var m map[string][2]item
+		err := toml.Unmarshal([]byte(doc), &m)
+		assert.Error(t, err)
+		var de *toml.DecodeError
+		assert.True(t, errors.As(err, &de))
+		assert.Equal(t, toml.Key{"k"}, de.Key())
+		row, col := de.Position()
+		assert.Equal(t, 5, row)
+		assert.Equal(t, 3, col)
+		assert.Equal(t, [2]item{{Name: "a"}, {Name: "b"}}, m["k"])
+	})
+
+	t.Run("zero-length array returns DecodeError", func(t *testing.T) {
+		doc := "[[k]]\nname = \"a\"\n"
+		var m map[string][0]item
+		err := toml.Unmarshal([]byte(doc), &m)
+		assert.Error(t, err)
+		var de *toml.DecodeError
+		assert.True(t, errors.As(err, &de))
+		assert.Equal(t, toml.Key{"k"}, de.Key())
+	})
+
+	t.Run("DisallowUnknownFields rejects unknown key in array table", func(t *testing.T) {
+		doc := "[[k]]\nname = \"ok\"\nextra = 1\n"
+		var m map[string][2]item
+		err := toml.NewDecoder(strings.NewReader(doc)).DisallowUnknownFields().Decode(&m)
+		assert.Error(t, err)
+		var se *toml.StrictMissingError
+		assert.True(t, errors.As(err, &se))
+	})
+
+	t.Run("Unmarshaler interface elements", func(t *testing.T) {
+		doc := `
+[[k]]
+a = 1
+[[k]]
+a = 2
+`
+		var m map[string][2]rawRecorder
+		assert.NoError(t, decodeRaw(t, doc, &m))
+		assert.Equal(t, "a = 1\n", m["k"][0].Raw)
+		assert.Equal(t, "a = 2\n", m["k"][1].Raw)
+	})
+}
