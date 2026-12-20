@@ -850,7 +850,7 @@ walk:
 			if isArrayTable && idx == len(d.tableKey)-1 {
 				et := v.Type().Elem()
 				switch et.Kind() {
-				case reflect.Interface, reflect.Slice, reflect.Array:
+				case reflect.Interface, reflect.Slice:
 					if elem.IsValid() {
 						v = elem
 					} else {
