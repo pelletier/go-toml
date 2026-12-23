@@ -2817,6 +2817,54 @@ bar = 42`,
 	}
 }
 
+// Unknown fields inside inline tables and arrays are reported under their
+// full key, like the dotted-key and table forms.
+func TestDecoderStrictKeyInsideInlineValues(t *testing.T) {
+	type in struct{ A int }
+	type doc struct {
+		X   in
+		Arr []in
+		M   map[string]in
+		P   *in
+		T   struct {
+			X struct{ Y in }
+			L [][]in
+		}
+	}
+	examples := []struct {
+		input string
+		keys  []toml.Key
+	}{
+		{"X.B = 1", []toml.Key{{"X", "B"}}},
+		{"X = {B = 1}", []toml.Key{{"X", "B"}}},
+		{"Arr = [{B = 1}]", []toml.Key{{"Arr", "B"}}},
+		{"M = {a = {B = 1}}", []toml.Key{{"M", "a", "B"}}},
+		{"P = {B = 1}", []toml.Key{{"P", "B"}}},
+		{"[T]\nX = {Y = {B = 1}}", []toml.Key{{"T", "X", "Y", "B"}}},
+		{"[T]\nL = [[{B = 1}]]", []toml.Key{{"T", "L", "B"}}},
+		{"T.X = {Y.B = 1}", []toml.Key{{"T", "X", "Y", "B"}}},
+		// The parent key is dropped again once its value is decoded.
+		{"X = {B = 1}\nZ = 1", []toml.Key{{"X", "B"}, {"Z"}}},
+	}
+	for _, e := range examples {
+		e := e
+		t.Run(e.input, func(t *testing.T) {
+			d := toml.NewDecoder(strings.NewReader(e.input))
+			d.DisallowUnknownFields()
+			err := d.Decode(&doc{})
+			var tsm *toml.StrictMissingError
+			if !errors.As(err, &tsm) {
+				t.Fatalf("err should have been a *toml.StrictMissingError, but got %s (%T)", err, err)
+			}
+			keys := make([]toml.Key, 0, len(tsm.Errors))
+			for _, de := range tsm.Errors {
+				keys = append(keys, de.Key())
+			}
+			assert.Equal(t, e.keys, keys)
+		})
+	}
+}
+
 func TestIssue252(t *testing.T) {
 	type config struct {
 		Val1 string `toml:"val1"`

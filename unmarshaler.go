@@ -1711,9 +1711,15 @@ func (d *decoder) assignValue(v reflect.Value, expr *unstable.Node, value *unsta
 	case unstable.LocalTime:
 		return d.assignLocalTime(v, value)
 	case unstable.Array:
-		return d.assignArray(v, expr, value)
+		d.strict.EnterKeyValue(expr)
+		nv, err := d.assignArray(v, expr, value)
+		d.strict.ExitKeyValue(expr)
+		return nv, err
 	case unstable.InlineTable:
-		return d.assignInlineTable(v, expr, value)
+		d.strict.EnterKeyValue(expr)
+		nv, err := d.assignInlineTable(v, expr, value)
+		d.strict.ExitKeyValue(expr)
+		return nv, err
 	default:
 		return reflect.Value{}, unstable.NewParserError(value.Data, "unsupported value kind %s", value.Kind)
 	}
