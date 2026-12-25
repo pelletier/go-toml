@@ -507,8 +507,16 @@ func (d *decoder) unmarshal(data []byte, v interface{}) error {
 	// the document structure at all. This covers the common "decode arbitrary
 	// TOML into a map" case, including every standard benchmark dataset.
 	if !d.unmarshalerInterface {
-		if k := root.Kind(); k == reflect.Interface || (k == reflect.Map && root.Type() == mapStringInterfaceType) {
-			return d.unmarshalFused(root, data)
+		switch root.Kind() {
+		case reflect.Interface:
+			if t := root.Type(); t == interfaceType || mapStringInterfaceType.AssignableTo(t) {
+				return d.unmarshalFused(root, data)
+			}
+		case reflect.Map:
+			if root.Type() == mapStringInterfaceType {
+				return d.unmarshalFused(root, data)
+			}
+		default:
 		}
 	}
 
@@ -557,6 +565,9 @@ func (d *decoder) unmarshal(data []byte, v interface{}) error {
 		}
 	case reflect.Interface:
 		if root.IsNil() {
+			if !mapStringInterfaceType.AssignableTo(root.Type()) {
+				return fmt.Errorf("toml: cannot store a table in a %s", root.Type())
+			}
 			root.Set(reflect.ValueOf(map[string]interface{}{}))
 		}
 	default:
@@ -887,6 +898,9 @@ walk:
 				case reflect.Struct, reflect.Array:
 					if ceIface {
 						// Interface-held non-generic content is replaced.
+						if !mapStringInterfaceType.AssignableTo(elem.Type()) {
+							return d.keyedError(expr, fmt.Errorf("cannot store a table in a %s", elem.Type()))
+						}
 						fresh := reflect.ValueOf(map[string]interface{}{})
 						d.storeSlot(&w, fresh)
 						pf = w
@@ -901,6 +915,9 @@ walk:
 				default:
 					if !ceIface {
 						return d.keyedError(expr, fmt.Errorf("cannot store a table in a %s", ce.Type()))
+					}
+					if !mapStringInterfaceType.AssignableTo(elem.Type()) {
+						return d.keyedError(expr, fmt.Errorf("cannot store a table in a %s", elem.Type()))
 					}
 					fresh := reflect.ValueOf(map[string]interface{}{})
 					d.storeSlot(&w, fresh)
@@ -964,6 +981,9 @@ walk:
 
 		// Unwrap an interface container.
 		if v.Kind() == reflect.Interface {
+			if !sliceInterfaceType.AssignableTo(v.Type()) {
+				return d.keyedError(expr, fmt.Errorf("cannot store an array table in a %s", v.Type()))
+			}
 			var slice []interface{}
 			if !v.IsNil() {
 				if s, ok := v.Elem().Interface().([]interface{}); ok {
@@ -1287,6 +1307,9 @@ func (d *decoder) captureKeyValue(expr *unstable.Node) {
 // hasUnmarshaler reports whether v can provide an unstable.Unmarshaler,
 // without allocating anything.
 func hasUnmarshaler(v reflect.Value) bool {
+	if v.Kind() == reflect.Interface && v.IsNil() {
+		return false
+	}
 	t := v.Type()
 	return t.Implements(unmarshalerType) || (v.CanAddr() && reflect.PtrTo(t).Implements(unmarshalerType))
 }
@@ -1526,6 +1549,9 @@ func (d *decoder) descend(v reflect.Value, path []pathPart, idx int, expr *unsta
 		return v, nil
 	case reflect.Interface:
 		elem := elemOrNewMap(v)
+		if v.Type() != interfaceType && !elem.Type().AssignableTo(v.Type()) {
+			return reflect.Value{}, d.typeMismatchError("table", v.Type(), keyHighlight(d.p.Data(), part.node))
+		}
 		nv, err := d.descend(elem, path, idx, expr, value)
 		if err != nil || !nv.IsValid() {
 			return reflect.Value{}, err
@@ -1653,6 +1679,9 @@ func (d *decoder) rawValue(expr *unstable.Node, value *unstable.Node) []byte {
 // unmarshalerOf returns the unstable.Unmarshaler implementation of v, if
 // any. It allocates intermediate pointers as needed.
 func unmarshalerOf(v reflect.Value) (unstable.Unmarshaler, bool) {
+	if v.Kind() == reflect.Interface && v.IsNil() {
+		return nil, false
+	}
 	t := v.Type()
 	if t.Implements(unmarshalerType) {
 		if v.Kind() == reflect.Ptr && v.IsNil() {
