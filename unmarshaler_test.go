@@ -6132,3 +6132,57 @@ func TestIssue1109_TextUnmarshalerDateTimeKinds(t *testing.T) {
 		assert.Equal(t, time.Date(2021, 3, 30, 0, 0, 0, 0, time.Local), x.V)
 	})
 }
+
+func TestDecoderCaseSensitiveFields(t *testing.T) {
+	type S struct {
+		SigningKey string `toml:"signing_key"`
+		Name       string
+		Server     struct {
+			Port int `toml:"port"`
+		} `toml:"server"`
+	}
+
+	t.Run("default matching remains case-insensitive", func(t *testing.T) {
+		var s S
+		assert.NoError(t, toml.Unmarshal([]byte("SIGNING_KEY = \"v\"\nname = \"n\"\n[SERVER]\nPORT = 80\n"), &s))
+		assert.Equal(t, "v", s.SigningKey)
+		assert.Equal(t, "n", s.Name)
+		assert.Equal(t, 80, s.Server.Port)
+	})
+
+	t.Run("exact tag and field names match", func(t *testing.T) {
+		var s S
+		d := toml.NewDecoder(strings.NewReader("signing_key = \"v\"\nName = \"n\"\n[server]\nport = 80\n")).CaseSensitiveFields()
+		assert.NoError(t, d.Decode(&s))
+		assert.Equal(t, "v", s.SigningKey)
+		assert.Equal(t, "n", s.Name)
+		assert.Equal(t, 80, s.Server.Port)
+	})
+
+	t.Run("case mismatches are ignored", func(t *testing.T) {
+		var s S
+		d := toml.NewDecoder(strings.NewReader("SIGNING_KEY = \"v\"\nname = \"n\"\n[Server]\nPort = 80\n")).CaseSensitiveFields()
+		assert.NoError(t, d.Decode(&s))
+		assert.Equal(t, "", s.SigningKey)
+		assert.Equal(t, "", s.Name)
+		assert.Equal(t, 0, s.Server.Port)
+	})
+
+	t.Run("disallow unknown fields rejects case mismatches", func(t *testing.T) {
+		for _, doc := range []string{
+			"SIGNING_KEY = \"v\"\n",
+			"signing_key = \"v\"\nSIGNING_KEY = \"w\"\n",
+			"name = \"n\"\n",
+			"[server]\nPort = 80\n",
+			"[Server]\nport = 80\n",
+		} {
+			var s S
+			d := toml.NewDecoder(strings.NewReader(doc)).CaseSensitiveFields().DisallowUnknownFields()
+			err := d.Decode(&s)
+			var strictErr *toml.StrictMissingError
+			if !errors.As(err, &strictErr) {
+				t.Errorf("doc %q: expected StrictMissingError, got %v", doc, err)
+			}
+		}
+	})
+}
