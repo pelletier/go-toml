@@ -23,11 +23,12 @@ var decoderPool = sync.Pool{
 	New: func() interface{} { return &decoder{} },
 }
 
-func getDecoder(strictMode, unmarshalerInterface bool) *decoder {
+func getDecoder(strictMode, unmarshalerInterface, caseSensitiveFields bool) *decoder {
 	d := decoderPool.Get().(*decoder)
 	d.reset()
 	d.strict.Enabled = strictMode
 	d.unmarshalerInterface = unmarshalerInterface
+	d.caseSensitiveFields = caseSensitiveFields
 	return d
 }
 
@@ -69,7 +70,7 @@ func (d *decoder) reset() {
 //
 // It is a shortcut for Decoder.Decode() with the default options.
 func Unmarshal(data []byte, v interface{}) error {
-	d := getDecoder(false, false)
+	d := getDecoder(false, false, false)
 	err := d.unmarshal(data, v)
 	putDecoder(d)
 	return err
@@ -85,6 +86,9 @@ type Decoder struct {
 
 	// toggles unmarshaler interface
 	unmarshalerInterface bool
+
+	// require struct field names to match keys exactly
+	caseSensitiveFields bool
 }
 
 // NewDecoder creates a new Decoder that will read from r.
@@ -124,6 +128,20 @@ func (d *Decoder) DisallowUnknownFields() *Decoder {
 // issued.
 func (d *Decoder) EnableUnmarshalerInterface() *Decoder {
 	d.unmarshalerInterface = true
+	return d
+}
+
+// CaseSensitiveFields makes struct field matching case-sensitive.
+//
+// By default, keys are matched against struct fields and their toml tags
+// without regard to case. With this option enabled, a key must match the
+// field's toml tag (or the Go field name when no tag is set) exactly. This
+// follows the TOML specification, where keys are case-sensitive.
+//
+// Matching an unknown key is an error when DisallowUnknownFields is also
+// enabled; otherwise the key is ignored.
+func (d *Decoder) CaseSensitiveFields() *Decoder {
+	d.caseSensitiveFields = true
 	return d
 }
 
@@ -174,7 +192,7 @@ func (d *Decoder) Decode(v interface{}) error {
 		return fmt.Errorf("toml: %w", err)
 	}
 
-	dec := getDecoder(d.strict, d.unmarshalerInterface)
+	dec := getDecoder(d.strict, d.unmarshalerInterface, d.caseSensitiveFields)
 	err = dec.unmarshal(b, v)
 	putDecoder(dec)
 	return err
@@ -228,6 +246,9 @@ type decoder struct {
 
 	// toggles unmarshaler interface
 	unmarshalerInterface bool
+
+	// requires struct field names to match keys exactly
+	caseSensitiveFields bool
 
 	// tracks the duplicate and type consistency of the keys
 	seen tracker.SeenTracker
@@ -940,7 +961,13 @@ walk:
 			idx++
 		case reflect.Struct:
 			plan := planForType(v.Type())
-			f, found := plan.lookup(name)
+			var f structField
+			var found bool
+			if d.caseSensitiveFields {
+				f, found = plan.byName[name]
+			} else {
+				f, found = plan.lookup(name)
+			}
 			if !found {
 				d.strict.MissingTable(expr)
 				d.skipUntilTable = true
@@ -1228,7 +1255,13 @@ func (d *decoder) resolveCapture(v reflect.Value, c *rawCapture, idx int, indexe
 	switch v.Kind() {
 	case reflect.Struct:
 		plan := planForType(v.Type())
-		f, found := plan.lookup(name)
+		var f structField
+		var found bool
+		if d.caseSensitiveFields {
+			f, found = plan.byName[name]
+		} else {
+			f, found = plan.lookup(name)
+		}
 		if !found {
 			return v, nil
 		}
@@ -1489,7 +1522,13 @@ func (d *decoder) descend(v reflect.Value, path []pathPart, idx int, expr *unsta
 		return v, nil
 	case reflect.Struct:
 		plan := planForType(v.Type())
-		f, found := plan.lookupBytes(part.bytes())
+		var f structField
+		var found bool
+		if d.caseSensitiveFields {
+			f, found = plan.byName[string(part.bytes())]
+		} else {
+			f, found = plan.lookupBytes(part.bytes())
+		}
 		if !found {
 			if part.node != nil {
 				d.strict.MissingField(expr)

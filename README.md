@@ -46,6 +46,18 @@ to check for typos. [See example in the documentation][strict].
 
 [strict]: https://pkg.go.dev/github.com/pelletier/go-toml/v2#example-Decoder.DisallowUnknownFields
 
+### Case-sensitive matching
+
+By default, TOML keys are matched to struct fields case-insensitively. Use
+`Decoder.CaseSensitiveFields()` to require exact, case-sensitive matching
+against the field's `toml` tag, or the Go field name when no tag is present.
+TOML keys are case-sensitive, so this rejects differently-cased keys when
+combined with `DisallowUnknownFields()`:
+
+```go
+d := toml.NewDecoder(r).CaseSensitiveFields().DisallowUnknownFields()
+```
+
 ### Contextualized errors
 
 When most decoding errors occur, go-toml returns [`DecodeError`][decode-err],
