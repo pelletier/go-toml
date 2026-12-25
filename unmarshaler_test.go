@@ -6132,3 +6132,245 @@ func TestIssue1109_TextUnmarshalerDateTimeKinds(t *testing.T) {
 		assert.Equal(t, time.Date(2021, 3, 30, 0, 0, 0, 0, time.Local), x.V)
 	})
 }
+
+type nonGenericStruct struct{}
+
+func (nonGenericStruct) Foo() {}
+
+type nonGenericInt int
+
+func (nonGenericInt) Foo() {}
+
+type nonGenericUnmarshaler struct {
+	raw string
+}
+
+func (u *nonGenericUnmarshaler) UnmarshalTOML(b []byte) error {
+	u.raw = string(b)
+	return nil
+}
+
+func TestUnmarshalNonGenericInterface(t *testing.T) {
+	type fooer interface{ Foo() }
+
+	t.Run("root key-value", func(t *testing.T) {
+		var v fooer
+		err := toml.Unmarshal([]byte("a = 1\n"), &v)
+		assert.Error(t, err)
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		assert.Equal(t, toml.Key{"a"}, de.Key())
+	})
+
+	t.Run("root empty document", func(t *testing.T) {
+		var v fooer
+		err := toml.Unmarshal([]byte(""), &v)
+		assert.Error(t, err)
+	})
+
+	t.Run("root empty document with unmarshaler interface enabled", func(t *testing.T) {
+		var v fooer
+		err := toml.NewDecoder(strings.NewReader("")).EnableUnmarshalerInterface().Decode(&v)
+		assert.Error(t, err)
+	})
+
+	t.Run("root table", func(t *testing.T) {
+		var v fooer
+		err := toml.Unmarshal([]byte("[a]\nb = 1\n"), &v)
+		assert.Error(t, err)
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		assert.Equal(t, toml.Key{"a"}, de.Key())
+	})
+
+	t.Run("root array table", func(t *testing.T) {
+		var v fooer
+		err := toml.Unmarshal([]byte("[[a]]\nb = 1\n"), &v)
+		assert.Error(t, err)
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		assert.Equal(t, toml.Key{"a"}, de.Key())
+	})
+
+	t.Run("array table into struct field", func(t *testing.T) {
+		var s struct {
+			X int
+			A interface{ Foo() }
+		}
+		err := toml.Unmarshal([]byte("x = 1\n[[A]]\nb = 2\n"), &s)
+		assert.Error(t, err)
+		assert.Equal(t, "toml: cannot store an array table in a interface { Foo() }", err.Error())
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		row, col := de.Position()
+		assert.Equal(t, 2, row)
+		assert.Equal(t, 3, col)
+		assert.Equal(t, toml.Key{"A"}, de.Key())
+	})
+
+	t.Run("array table into map value", func(t *testing.T) {
+		var m map[string]interface{ Foo() }
+		err := toml.Unmarshal([]byte("[[a]]\nb = 1\n"), &m)
+		assert.Error(t, err)
+		assert.Equal(t, "toml: cannot store an array table in a interface { Foo() }", err.Error())
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		assert.Equal(t, toml.Key{"a"}, de.Key())
+	})
+
+	t.Run("array table into pre-populated map value", func(t *testing.T) {
+		m := map[string]interface{ Foo() }{"a": nonGenericStruct{}}
+		err := toml.Unmarshal([]byte("[[a]]\nb = 1\n"), &m)
+		assert.Error(t, err)
+		assert.Equal(t, "toml: cannot store an array table in a interface { Foo() }", err.Error())
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		assert.Equal(t, toml.Key{"a"}, de.Key())
+	})
+
+	t.Run("dotted key into struct field", func(t *testing.T) {
+		var s struct {
+			A interface{ Foo() }
+		}
+		err := toml.Unmarshal([]byte("A.B = 1\n"), &s)
+		assert.Error(t, err)
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		row, col := de.Position()
+		assert.Equal(t, 1, row)
+		assert.Equal(t, 3, col)
+		assert.Equal(t, toml.Key{"A", "B"}, de.Key())
+	})
+
+	t.Run("dotted key into map value", func(t *testing.T) {
+		var m map[string]interface{ Foo() }
+		err := toml.Unmarshal([]byte("a.b = 1\n"), &m)
+		assert.Error(t, err)
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		assert.Equal(t, toml.Key{"a", "b"}, de.Key())
+	})
+
+	t.Run("inline table dotted key into map value", func(t *testing.T) {
+		var s struct {
+			A map[string]interface{ Foo() }
+		}
+		err := toml.Unmarshal([]byte("A = { b.c = 1 }\n"), &s)
+		assert.Error(t, err)
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+	})
+
+	t.Run("table into pre-populated map value holding struct", func(t *testing.T) {
+		m := map[string]interface{ Foo() }{"a": nonGenericStruct{}}
+		err := toml.Unmarshal([]byte("[a]\nb = 1\n"), &m)
+		assert.Error(t, err)
+		assert.Equal(t, "toml: cannot store a table in a interface { Foo() }", err.Error())
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		assert.Equal(t, toml.Key{"a"}, de.Key())
+	})
+
+	t.Run("table into pre-populated map value holding nil", func(t *testing.T) {
+		m := map[string]interface{ Foo() }{"a": nil}
+		err := toml.Unmarshal([]byte("[a]\nb = 1\n"), &m)
+		assert.Error(t, err)
+		assert.Equal(t, "toml: cannot store a table in a interface { Foo() }", err.Error())
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		assert.Equal(t, toml.Key{"a"}, de.Key())
+	})
+
+	t.Run("table into pre-populated map value holding scalar", func(t *testing.T) {
+		m := map[string]interface{ Foo() }{"a": nonGenericInt(1)}
+		err := toml.Unmarshal([]byte("[a]\nb = 1\n"), &m)
+		assert.Error(t, err)
+		assert.Equal(t, "toml: cannot store a table in a interface { Foo() }", err.Error())
+		var de *toml.DecodeError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *toml.DecodeError, got %T (%v)", err, err)
+		}
+		assert.Equal(t, toml.Key{"a"}, de.Key())
+	})
+
+	t.Run("nil unstable.Unmarshaler interface target", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			doc  string
+			dst  func() interface{}
+		}{
+			{"root key-value", "a = 1\n", func() interface{} { var u unstable.Unmarshaler; return &u }},
+			{"root empty", "", func() interface{} { var u unstable.Unmarshaler; return &u }},
+			{"struct scalar", "U = 1\n", func() interface{} { return &struct{ U unstable.Unmarshaler }{} }},
+			{"struct dotted", "U.a = 1\n", func() interface{} { return &struct{ U unstable.Unmarshaler }{} }},
+			{"struct table", "[U]\na = 1\n", func() interface{} { return &struct{ U unstable.Unmarshaler }{} }},
+			{"struct array table", "[[U]]\na = 1\n", func() interface{} { return &struct{ U unstable.Unmarshaler }{} }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				err := toml.NewDecoder(strings.NewReader(tc.doc)).
+					EnableUnmarshalerInterface().
+					Decode(tc.dst())
+				assert.Error(t, err)
+			})
+		}
+	})
+
+	t.Run("non-nil unstable.Unmarshaler interface still decodes", func(t *testing.T) {
+		u := &nonGenericUnmarshaler{}
+		var root unstable.Unmarshaler = u
+		err := toml.NewDecoder(strings.NewReader("a = 1\n")).
+			EnableUnmarshalerInterface().
+			Decode(&root)
+		assert.NoError(t, err)
+		assert.Equal(t, "a = 1\n", u.raw)
+
+		u2 := &nonGenericUnmarshaler{}
+		s := struct{ U unstable.Unmarshaler }{U: u2}
+		err = toml.NewDecoder(strings.NewReader("[U]\nb = 2\n")).
+			EnableUnmarshalerInterface().
+			Decode(&s)
+		assert.NoError(t, err)
+		assert.Equal(t, "b = 2\n", u2.raw)
+	})
+
+	t.Run("named empty interface still decodes generically", func(t *testing.T) {
+		type namedAny interface{}
+		var v namedAny
+		assert.NoError(t, toml.Unmarshal([]byte("a = 1\n[b]\nc = 2\n[[d]]\ne = 3\n"), &v))
+		assert.Equal(t, namedAny(map[string]interface{}{
+			"a": int64(1),
+			"b": map[string]interface{}{"c": int64(2)},
+			"d": []interface{}{map[string]interface{}{"e": int64(3)}},
+		}), v)
+
+		var empty namedAny
+		assert.NoError(t, toml.Unmarshal([]byte(""), &empty))
+		assert.Equal(t, namedAny(map[string]interface{}{}), empty)
+
+		var emptyUnm interface{}
+		assert.NoError(t, toml.NewDecoder(strings.NewReader("")).EnableUnmarshalerInterface().Decode(&emptyUnm))
+		assert.Equal(t, interface{}(map[string]interface{}{}), emptyUnm)
+	})
+}
