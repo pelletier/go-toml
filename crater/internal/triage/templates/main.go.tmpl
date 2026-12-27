@@ -1,0 +1,84 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"time"
+
+	"repro/after"
+	"repro/before"
+{{if .Oracle}}	"repro/oracle"
+{{end}})
+
+const doc = {{printf "%q" .Doc}}
+
+type side struct {
+	Out    string
+	Failed bool
+	Parsed string // encode: Out as read by the other TOML library
+	Valid  bool
+}
+
+func main() {
+	var out struct {
+		Reproduced            bool
+		Doc, Value            string
+		Before, After, Oracle side
+		HasOracle             bool
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	b, a := before.NewValue(), after.NewValue()
+	out.Doc = doc
+{{if .Decode}}
+	run := func(d string, b, a reflect.Value) (bs, as side) {
+		bs.Out, bs.Failed = before.Decode(d, deepCopy(b))
+		as.Out, as.Failed = after.Decode(d, deepCopy(a))
+		return bs, as
+	}
+	b0, a0 := run(doc, b, a)
+	same := func(d string, b, a reflect.Value) bool {
+		b1, a1 := run(d, b, a)
+		return b1.Out != a1.Out && b1.Failed == b0.Failed && a1.Failed == a0.Failed
+	}
+	if b0.Out != a0.Out {
+		out.Reproduced = true
+		out.Doc = shrinkText(doc, deadline, func(d string) bool { return same(d, b, a) })
+		b, a = shrinkPair(b, a, deadline, func(b, a reflect.Value) bool { return same(out.Doc, b, a) })
+		out.Doc = shrinkText(out.Doc, deadline, func(d string) bool { return same(d, b, a) })
+	}
+	out.Before, out.After = run(out.Doc, b, a)
+	out.Value = after.Source(a)
+{{else}}
+	run := func(b, a reflect.Value) (bs, as side) {
+		bs.Out, bs.Failed = before.Encode(b)
+		as.Out, as.Failed = after.Encode(a)
+		return bs, as
+	}
+	b0, a0 := run(b, a)
+	if b0.Out != a0.Out {
+		out.Reproduced = true
+		b, a = shrinkPair(b, a, deadline, func(b, a reflect.Value) bool {
+			b1, a1 := run(b, a)
+			return b1.Out != a1.Out && b1.Failed == b0.Failed && a1.Failed == a0.Failed
+		})
+	}
+	out.Before, out.After = run(b, a)
+	out.Value = after.Source(a)
+{{end}}
+{{if .Oracle}}
+	// The oracle only knows the value that the program started with, so its
+	// answer is meaningful when there was nothing left to remove.
+	out.HasOracle = true
+{{if .Decode}}	out.Oracle.Out, out.Oracle.Failed = oracle.Decode(out.Doc, oracle.NewValue())
+{{else}}	out.Oracle.Out, out.Oracle.Failed = oracle.Encode(oracle.NewValue())
+	for _, s := range []*side{&out.Before, &out.After, &out.Oracle} {
+		if !s.Failed {
+			var failed bool
+			s.Parsed, failed = oracle.Parse(s.Out)
+			s.Valid = !failed
+		}
+	}
+{{end}}{{end}}
+	_ = json.NewEncoder(os.Stdout).Encode(out)
+}

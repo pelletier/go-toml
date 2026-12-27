@@ -1,0 +1,214 @@
+package main
+
+import (
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+	"time"
+)
+
+// variants returns copies of v with one thing removed, in a fixed order, so
+// that equal values of two different types have matching variants.
+func variants(v reflect.Value, max int) []reflect.Value {
+	var out []reflect.Value
+	add := func(n reflect.Value) {
+		if len(out) < max {
+			out = append(out, n)
+		}
+	}
+	if !v.IsValid() || v.Type() == reflect.TypeOf(time.Time{}) {
+		return nil
+	}
+	t := v.Type()
+	switch v.Kind() {
+	case reflect.Interface:
+		if !v.IsNil() {
+			for _, e := range variants(v.Elem(), max) {
+				n := reflect.New(t).Elem()
+				n.Set(e)
+				add(n)
+			}
+		}
+	case reflect.Ptr:
+		if !v.IsNil() {
+			for _, e := range variants(v.Elem(), max) {
+				n := reflect.New(t.Elem())
+				n.Elem().Set(e)
+				add(n)
+			}
+		}
+	case reflect.Map:
+		keys := v.MapKeys()
+		sort.Slice(keys, func(i, j int) bool { return fmt.Sprint(keys[i]) < fmt.Sprint(keys[j]) })
+		clone := func() reflect.Value {
+			n := reflect.MakeMap(t)
+			for _, k := range keys {
+				n.SetMapIndex(k, v.MapIndex(k))
+			}
+			return n
+		}
+		for _, k := range keys {
+			n := clone()
+			n.SetMapIndex(k, reflect.Value{})
+			add(n)
+		}
+		for _, k := range keys {
+			for _, e := range variants(v.MapIndex(k), max-len(out)) {
+				n := clone()
+				n.SetMapIndex(k, e)
+				add(n)
+			}
+		}
+	case reflect.Slice:
+		cut := func(i, j int) {
+			n := reflect.MakeSlice(t, 0, v.Len())
+			n = reflect.AppendSlice(n, v.Slice(0, i))
+			add(reflect.AppendSlice(n, v.Slice(j, v.Len())))
+		}
+		if l := v.Len(); l > 2 {
+			cut(0, l/2)
+			cut(l/2, l)
+		}
+		for i := 0; i < v.Len(); i++ {
+			cut(i, i+1)
+		}
+		for i := 0; i < v.Len(); i++ {
+			for _, e := range variants(v.Index(i), max-len(out)) {
+				n := reflect.MakeSlice(t, v.Len(), v.Len())
+				reflect.Copy(n, v)
+				n.Index(i).Set(e)
+				add(n)
+			}
+		}
+	case reflect.Struct:
+		with := func(i int, e reflect.Value) {
+			n := reflect.New(t).Elem()
+			n.Set(v)
+			n.Field(i).Set(e)
+			add(n)
+		}
+		for i := 0; i < t.NumField(); i++ {
+			if t.Field(i).PkgPath == "" && !v.Field(i).IsZero() {
+				with(i, reflect.Zero(t.Field(i).Type))
+			}
+		}
+		for i := 0; i < t.NumField(); i++ {
+			if t.Field(i).PkgPath == "" && !v.Field(i).IsZero() {
+				for _, e := range variants(v.Field(i), max-len(out)) {
+					with(i, e)
+				}
+			}
+		}
+	case reflect.String:
+		s := v.String()
+		set := func(s string) {
+			n := reflect.New(t).Elem()
+			n.SetString(s)
+			add(n)
+		}
+		if len(s) > 3 {
+			set(s[:len(s)/2])
+			set(s[len(s)/2:])
+		}
+		if len(s) <= 60 {
+			for i := range s {
+				set(s[:i] + strings.TrimPrefix(s[i:], string([]rune(s[i:])[:1])))
+			}
+		}
+	default:
+	}
+	return out
+}
+
+// shrinkText removes lines, then characters, while keep still holds.
+func shrinkText(doc string, deadline time.Time, keep func(string) bool) string {
+	for _, sep := range []string{"\n", ""} {
+		parts := strings.SplitAfter(doc, sep)
+		if sep == "" && len(parts) > 4000 {
+			break
+		}
+		for size := len(parts) / 2; size > 0; {
+			removed := false
+			for i := 0; i+size <= len(parts) && time.Now().Before(deadline); {
+				next := append(append([]string{}, parts[:i]...), parts[i+size:]...)
+				if keep(strings.Join(next, "")) {
+					parts, removed = next, true
+				} else {
+					i += size
+				}
+			}
+			if size > 1 {
+				size /= 2
+			} else if !removed {
+				break
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+		}
+		doc = strings.Join(parts, "")
+	}
+	return doc
+}
+
+// shrinkPair removes parts of two equal values of different types, in step,
+// while keep still holds.
+func shrinkPair(b, a reflect.Value, deadline time.Time, keep func(b, a reflect.Value) bool) (reflect.Value, reflect.Value) {
+again:
+	for time.Now().Before(deadline) {
+		vb, va := variants(b, 3000), variants(a, 3000)
+		for i := 0; i < len(vb) && i < len(va); i++ {
+			if keep(vb[i], va[i]) {
+				b, a = vb[i], va[i]
+				continue again
+			}
+		}
+		break
+	}
+	return b, a
+}
+
+// deepCopy protects v from a decoder that writes into existing memory.
+func deepCopy(v reflect.Value) reflect.Value {
+	t := v.Type()
+	n := reflect.New(t).Elem()
+	switch v.Kind() {
+	case reflect.Interface, reflect.Ptr, reflect.Map, reflect.Slice:
+		if v.IsNil() {
+			return n
+		}
+	default:
+	}
+	switch v.Kind() {
+	case reflect.Interface:
+		n.Set(deepCopy(v.Elem()))
+	case reflect.Ptr:
+		n.Set(reflect.New(t.Elem()))
+		n.Elem().Set(deepCopy(v.Elem()))
+	case reflect.Map:
+		n.Set(reflect.MakeMap(t))
+		for _, k := range v.MapKeys() {
+			n.SetMapIndex(k, deepCopy(v.MapIndex(k)))
+		}
+	case reflect.Slice:
+		n.Set(reflect.MakeSlice(t, v.Len(), v.Len()))
+		for i := 0; i < v.Len(); i++ {
+			n.Index(i).Set(deepCopy(v.Index(i)))
+		}
+	case reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			n.Index(i).Set(deepCopy(v.Index(i)))
+		}
+	case reflect.Struct:
+		n.Set(v)
+		for i := 0; i < t.NumField(); i++ {
+			if t.Field(i).PkgPath == "" {
+				n.Field(i).Set(deepCopy(v.Field(i)))
+			}
+		}
+	default:
+		n.Set(v)
+	}
+	return n
+}

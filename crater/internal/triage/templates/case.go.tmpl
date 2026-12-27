@@ -1,0 +1,78 @@
+package {{.Package}}
+
+import (
+	"bytes"
+	"fmt"
+	"reflect"
+	"strings"
+{{range .Imports}}	{{printf "%q" .}}
+{{end}}
+	{{if .UseToml}}toml {{end}}{{printf "%q" .Toml}}
+)
+
+{{range .Defs}}{{.}}
+
+{{end}}
+type craterTarget = {{.Type}}
+
+func ptr[T any](v T) *T { return &v }
+
+// New returns the value to encode, or the target to decode into.
+func New() craterTarget {
+	var v craterTarget = {{.Value}}
+	return v
+}
+
+// NewValue returns the same as New, for reflection.
+func NewValue() reflect.Value {
+	v := New()
+	return reflect.ValueOf(&v).Elem()
+}
+
+// Source returns Go source for v.
+func Source(v reflect.Value) string { return newCraterRender("repro/{{.Package}}").val(v) }
+
+// Decode decodes into target and returns the result as Go source.
+func Decode(doc string, target reflect.Value) (out string, failed bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			out, failed = fmt.Sprint("panic: ", r), true
+		}
+	}()
+	var v craterTarget
+	reflect.ValueOf(&v).Elem().Set(target)
+	d := toml.NewDecoder(strings.NewReader(doc))
+{{range .DecodeOptions}}	d.{{.}}
+{{end}}	{{if .Oracle}}_, {{end}}err := d.Decode(&v)
+	out = Source(reflect.ValueOf(&v).Elem())
+	if err != nil {
+		return out + "\nerror: " + err.Error(), true
+	}
+	return out, false
+}
+
+// Encode returns the encoded document.
+func Encode(v reflect.Value) (out string, failed bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			out, failed = fmt.Sprint("panic: ", r), true
+		}
+	}()
+	var b bytes.Buffer
+	enc := toml.NewEncoder(&b)
+{{range .EncodeOptions}}	enc.{{.}}
+{{end}}	if err := enc.Encode(v.Interface()); err != nil {
+		return "error: " + err.Error(), true
+	}
+	return b.String(), false
+}
+{{if .Oracle}}
+// Parse reads a document into generic values.
+func Parse(doc string) (out string, failed bool) {
+	var v map[string]any
+	if _, err := toml.Decode(doc, &v); err != nil {
+		return "error: " + err.Error(), true
+	}
+	return Source(reflect.ValueOf(v)), false
+}
+{{end}}

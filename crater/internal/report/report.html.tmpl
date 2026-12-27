@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crater: go-toml {{.R.CandidateRef}} against {{.R.Baseline}}</title>
+<style>
+:root { --bg: #fff; --fg: #1c2024; --dim: #5d6670; --line: #dde1e6; --panel: #f5f7f9; --bad: #b3261e; --good: #1a7f37; --warn: #8a5a00; --link: #0b57d0; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14171a; --fg: #e6e9ec; --dim: #9aa4ae; --line: #2e343a; --panel: #1c2024; --bad: #ff8a80; --good: #6fd08c; --warn: #e6b455; --link: #8ab4f8; }
+}
+body { margin: 0 auto; max-width: 1100px; padding: 24px 16px 64px; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 19px; margin: 36px 0 8px; } h3 { font-size: 16px; margin: 20px 0 4px; }
+a { color: var(--link); } .dim { color: var(--dim); }
+.outcome { font-size: 18px; font-weight: 600; margin: 16px 0; }
+.regression { color: var(--bad); } .fixed, .none { color: var(--good); } .flaky { color: var(--warn); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; } th, td { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { font-size: 13px; color: var(--dim); font-weight: 600; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+code, pre { font: 13px/1.45 ui-monospace, monospace; } code { overflow-wrap: anywhere; }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; max-height: 420px; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 4px 16px 12px; margin: 12px 0; }
+summary { cursor: pointer; } .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.pair > div { min-width: 0; }
+</style>
+</head>
+<body>
+<h1>go-toml {{.R.CandidateRef}} against {{.R.Baseline}}</h1>
+<div class="dim">Candidate commit <code>{{short .R.Candidate.Commit}}</code>. {{len .R.Projects}} projects, {{.R.BaselineRuns}} baseline runs, changed results rerun {{.R.Reruns}} times. {{.R.GoImage}}. {{.R.Started.UTC.Format "2006-01-02 15:04 UTC"}}, {{minutes .R.Started .R.Finished}}.</div>
+<p class="outcome">{{if .Regressions}}<span class="regression">{{.Regressions}} regression{{if gt .Regressions 1}}s{{end}}</span>{{else}}<span class="none">No regressions</span>{{end}}</p>
+
+{{if .Regressions}}<h2>Regressions</h2>
+{{range $p := .R.Projects}}{{$found := of $p "regression"}}{{if $found}}
+<h3 id="{{$p.Module}}">{{$p.Module}} <code class="dim">{{short $p.Commit}}</code></h3>
+{{range $p.Triage}}<div class="card">
+<h3>Verdict: {{.Verdict}}</h3>
+{{if .Commit}}<p>Commit at fault: <code>{{short .Commit}}</code> {{.Subject}}</p>{{end}}
+<ul>{{range .Evidence}}<li>{{.}}</li>{{end}}</ul>
+{{with .Repro}}<p>Reduced from the call at <code>{{.Caller}}</code>{{if .Lost}}. Not carried over: {{.Lost}}{{end}}.</p>
+<pre>{{.Program}}</pre>
+<div class="pair"><div>Before the commit<pre>{{.Before}}</pre></div><div>After the commit<pre>{{.After}}</pre></div></div>{{end}}
+{{if .NoRepro}}<p>No standalone program: {{.NoRepro}}</p>{{end}}
+<details><summary>{{len .Tests}} test{{if gt (len .Tests) 1}}s{{end}}{{if .SameCause}} (grouped by commit; the program covers one of them){{end}}</summary><ul>{{range .Tests}}<li><code>{{.}}</code></li>{{end}}</ul></details>
+</div>{{end}}
+{{range $found}}<details><summary><code>{{.Package}} {{.Test}}</code>{{if .Detail}} ({{.Detail}}){{end}}</summary>
+<p class="dim">Baseline: {{join .Baseline}}. Candidate: {{join .Candidate}}.</p><pre>{{.Output}}</pre></details>
+{{end}}{{end}}{{end}}{{end}}
+
+<h2>Projects</h2>
+<p class="dim">Numbers are tests. Subtests count separately; a failing parent test is folded into its subtests.</p>
+<div class="scroll"><table><tr><th>Project</th><th>Commit</th>{{range .Classes}}<th class="n">{{.}}</th>{{end}}</tr>
+{{range $p := .R.Projects}}<tr><td>{{$p.Module}}</td><td><code>{{short $p.Commit}}</code></td>{{range $.Classes}}<td class="n">{{with index $p.Counts .}}{{.}}{{else}}<span class="dim">0</span>{{end}}</td>{{end}}</tr>
+{{end}}<tr><th>Total</th><th></th>{{range .Classes}}<th class="n">{{index $.R.Counts .}}</th>{{end}}</tr></table></div>
+
+<h2>Everything else that did not simply pass</h2>
+{{range $c := other}}{{if index $.R.Counts $c}}<details><summary><strong>{{$c}}</strong> ({{index $.R.Counts $c}})</summary>
+{{range $p := $.R.Projects}}{{range of $p $c}}<details style="margin-left:16px"><summary><code>{{.Package}} {{.Test}}</code>{{if .Detail}} ({{.Detail}}){{end}}</summary>
+<p class="dim">Baseline: {{join .Baseline}}. Candidate: {{join .Candidate}}.</p><pre>{{.Output}}</pre></details>
+{{end}}{{end}}</details>{{end}}{{end}}
+
+<h2>Excluded modules</h2>
+<details><summary>{{len .R.Excluded}} modules were considered and not run</summary>
+<div class="scroll"><table><tr><th>Module</th><th>Reason</th></tr>
+{{range .R.Excluded}}<tr><td>{{.Module}}</td><td>{{.Reason}}</td></tr>
+{{end}}</table></div></details>
+</body>
+</html>

@@ -1,0 +1,240 @@
+package PACKAGE
+
+import (
+	"fmt"
+	"math"
+	"path"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const craterMaxSource = 1 << 20
+
+// craterRender writes Go source for types and values.
+type craterRender struct {
+	local   string // import path whose types are referred to by name
+	names   map[reflect.Type]string
+	defs    []string
+	imports map[string]bool
+	opaque  []string // what the source does not reproduce
+	size    int
+}
+
+func newCraterRender(local string) *craterRender {
+	return &craterRender{local: local, names: map[reflect.Type]string{}, imports: map[string]bool{}}
+}
+
+func (r *craterRender) lose(what string) { r.opaque = append(r.opaque, what) }
+
+func (r *craterRender) typ(t reflect.Type) string {
+	p := t.PkgPath()
+	if t.Name() == "" || p == "" {
+		return r.underlying(t)
+	}
+	switch {
+	case p == "github.com/pelletier/go-toml/v2" || p == "crater.invalid/base":
+		return "toml." + t.Name()
+	case p == r.local:
+		return t.Name()
+	case p != "main" && !strings.Contains(strings.Split(p, "/")[0], ".") && !strings.Contains(t.Name(), "["):
+		r.imports[p] = true
+		return path.Base(p) + "." + t.Name()
+	}
+	if n, ok := r.names[t]; ok {
+		return n
+	}
+	clean := strings.Map(func(c rune) rune {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			return c
+		}
+		return '_'
+	}, t.Name())
+	name := fmt.Sprintf("T%d_%s", len(r.names), clean)
+	r.names[t] = name
+	i := len(r.defs)
+	r.defs = append(r.defs, "")
+	for _, m := range []string{"UnmarshalText", "MarshalText", "UnmarshalTOML", "MarshalTOML"} {
+		if _, ok := reflect.PtrTo(t).MethodByName(m); ok {
+			r.lose("method " + t.String() + "." + m)
+		}
+	}
+	r.defs[i] = "type " + name + " " + r.underlying(t)
+	return name
+}
+
+func (r *craterRender) underlying(t reflect.Type) string {
+	switch t.Kind() {
+	case reflect.Ptr:
+		return "*" + r.typ(t.Elem())
+	case reflect.Slice:
+		return "[]" + r.typ(t.Elem())
+	case reflect.Array:
+		return "[" + strconv.Itoa(t.Len()) + "]" + r.typ(t.Elem())
+	case reflect.Map:
+		return "map[" + r.typ(t.Key()) + "]" + r.typ(t.Elem())
+	case reflect.Interface:
+		if t.NumMethod() > 0 {
+			r.lose("interface " + t.String())
+		}
+		return "any"
+	case reflect.Struct:
+		var b strings.Builder
+		b.WriteString("struct {\n")
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if f.PkgPath != "" && !f.Anonymous || !craterData(f.Type) {
+				continue
+			}
+			b.WriteString("\t")
+			if !f.Anonymous {
+				b.WriteString(f.Name + " ")
+			}
+			b.WriteString(r.typ(f.Type))
+			if f.Tag != "" {
+				b.WriteString(" " + strconv.Quote(string(f.Tag)))
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString("}")
+		return b.String()
+	default:
+		return t.Kind().String()
+	}
+}
+
+func craterData(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
+		return false
+	default:
+		return true
+	}
+}
+
+func (r *craterRender) val(v reflect.Value) string { return r.value(v, 0) }
+
+func (r *craterRender) value(v reflect.Value, depth int) string {
+	if !v.IsValid() {
+		return "nil"
+	}
+	if depth > 40 || r.size > craterMaxSource {
+		r.lose("part of a value that is too large")
+		return "nil"
+	}
+	s := r.literal(v, depth)
+	switch v.Kind() {
+	case reflect.Struct, reflect.Map, reflect.Slice, reflect.Array, reflect.Ptr, reflect.Interface:
+	default:
+		r.size += len(s)
+	}
+	return s
+}
+
+func (r *craterRender) literal(v reflect.Value, depth int) string {
+	t := v.Type()
+	if t == reflect.TypeOf(time.Time{}) {
+		r.imports["time"] = true
+		if !v.CanInterface() {
+			return "time.Time{}"
+		}
+		return craterTime(v.Interface().(time.Time))
+	}
+	conv := func(lit string) string { return r.typ(t) + "(" + lit + ")" }
+	switch v.Kind() {
+	case reflect.Bool, reflect.String:
+		lit := ""
+		if v.Kind() == reflect.Bool {
+			lit = strconv.FormatBool(v.Bool())
+		} else {
+			lit = strconv.Quote(v.String())
+		}
+		if t.PkgPath() == "" {
+			return lit
+		}
+		return conv(lit)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return conv(strconv.FormatInt(v.Int(), 10))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return conv(strconv.FormatUint(v.Uint(), 10))
+	case reflect.Float32, reflect.Float64:
+		f := v.Float()
+		switch {
+		case math.IsNaN(f):
+			r.imports["math"] = true
+			return conv("math.NaN()")
+		case math.IsInf(f, 0):
+			r.imports["math"] = true
+			return conv(fmt.Sprintf("math.Inf(%d)", int(math.Copysign(1, f))))
+		case f == 0 && math.Signbit(f):
+			r.imports["math"] = true
+			return conv("math.Copysign(0, -1)")
+		}
+		return conv(strconv.FormatFloat(f, 'g', -1, 64))
+	case reflect.Interface:
+		return r.value(v.Elem(), depth+1)
+	case reflect.Ptr:
+		if v.IsNil() {
+			return "(" + r.typ(t) + ")(nil)"
+		}
+		return "ptr[" + r.typ(t.Elem()) + "](" + r.value(v.Elem(), depth+1) + ")"
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.IsNil() {
+			return conv("nil")
+		}
+		parts := make([]string, v.Len())
+		for i := range parts {
+			parts[i] = r.value(v.Index(i), depth+1)
+		}
+		return r.typ(t) + "{" + strings.Join(parts, ", ") + "}"
+	case reflect.Map:
+		if v.IsNil() {
+			return conv("nil")
+		}
+		parts := make([]string, 0, v.Len())
+		for _, k := range v.MapKeys() {
+			parts = append(parts, r.value(k, depth+1)+": "+r.value(v.MapIndex(k), depth+1))
+		}
+		sort.Strings(parts)
+		return r.typ(t) + "{" + strings.Join(parts, ", ") + "}"
+	case reflect.Struct:
+		var parts []string
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if !craterData(f.Type) || v.Field(i).IsZero() {
+				continue
+			}
+			if f.PkgPath != "" && !f.Anonymous {
+				if !strings.Contains(strings.Split(t.PkgPath(), "/")[0], ".") {
+					r.lose("unexported state of " + t.String())
+				}
+				continue
+			}
+			name := f.Name
+			if f.Anonymous {
+				name = strings.TrimPrefix(r.typ(f.Type), "*")
+				name = name[strings.LastIndexByte(name, '.')+1:]
+			}
+			parts = append(parts, name+": "+r.value(v.Field(i), depth+1))
+		}
+		return r.typ(t) + "{" + strings.Join(parts, ", ") + "}"
+	default:
+		r.lose("a " + t.String())
+		return "nil"
+	}
+}
+
+func craterTime(t time.Time) string {
+	if t.IsZero() && t.Location() == time.UTC {
+		return "time.Time{}"
+	}
+	loc := "time.UTC"
+	if t.Location() != time.UTC {
+		name, off := t.Zone()
+		loc = fmt.Sprintf("time.FixedZone(%q, %d)", name, off)
+	}
+	return fmt.Sprintf("time.Date(%d, %d, %d, %d, %d, %d, %d, %s)",
+		t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc)
+}

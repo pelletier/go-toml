@@ -1,0 +1,190 @@
+package toml
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// This file is added to a copy of go-toml to log what a test asks of it.
+
+type craterRecord struct {
+	CraterOp string // decode or encode
+	Options  map[string]string
+	Doc      string // decode: the input
+	Type     string
+	Defs     []string
+	Imports  []string
+	Value    string // decode: the target before the call; encode: the input
+	Result   string
+	Opaque   []string
+	Caller   string
+}
+
+var (
+	craterMu      sync.Mutex
+	craterWritten int
+)
+
+func craterOptions(v reflect.Value) map[string]string {
+	out := map[string]string{}
+	for i := 0; i < v.NumField(); i++ {
+		switch f := v.Field(i); f.Kind() {
+		case reflect.Bool:
+			if f.Bool() {
+				out[v.Type().Field(i).Name] = "true"
+			}
+		case reflect.String:
+			out[v.Type().Field(i).Name] = strconv.Quote(f.String())
+		default:
+		}
+	}
+	return out
+}
+
+func craterCaller() string {
+	pcs := make([]uintptr, 50)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		f, more := frames.Next()
+		if !strings.HasPrefix(f.Function, "github.com/pelletier/go-toml/v2") && !strings.HasPrefix(f.Function, "runtime.") {
+			return fmt.Sprintf("%s:%d (%s)", strings.TrimPrefix(f.File, "/work/src/"), f.Line, f.Function)
+		}
+		if !more {
+			return ""
+		}
+	}
+}
+
+func craterStart(op string, options interface{}, v interface{}) (rec *craterRecord, r *craterRender, target reflect.Value) {
+	defer func() {
+		if recover() != nil {
+			rec = nil
+		}
+	}()
+	target = reflect.ValueOf(v)
+	if op == "decode" {
+		if target.Kind() != reflect.Ptr || target.IsNil() {
+			return nil, nil, target
+		}
+		target = target.Elem()
+	}
+	if !target.IsValid() {
+		return nil, nil, target
+	}
+	r = newCraterRender("")
+	rec = &craterRecord{CraterOp: op, Caller: craterCaller(), Type: r.typ(target.Type()), Value: r.val(target)}
+	if options != nil {
+		rec.Options = craterOptions(reflect.ValueOf(options).Elem())
+	}
+	rec.Defs = append(rec.Defs, r.defs...)
+	rec.Opaque = append(rec.Opaque, r.opaque...)
+	for i := range r.imports {
+		rec.Imports = append(rec.Imports, i)
+	}
+	return rec, r, target
+}
+
+func craterEnd(rec *craterRecord, result string, err error, done bool) {
+	switch {
+	case !done:
+		result = "panic"
+	case err != nil:
+		result += "\nerror: " + err.Error()
+	}
+	rec.Result = result
+	b, jerr := json.Marshal(rec)
+	if jerr != nil {
+		return
+	}
+	craterMu.Lock()
+	defer craterMu.Unlock()
+	if craterWritten += len(b); craterWritten > 64<<20 {
+		return
+	}
+	f, ferr := os.OpenFile("/work/crater-trace.jsonl", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if ferr != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(b, '\n'))
+}
+
+func craterDecodeEnd(rec *craterRecord, r *craterRender, target reflect.Value, err error, done bool) {
+	if rec == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	craterEnd(rec, r.val(target), err, done)
+}
+
+// Unmarshal logs a call to the original function.
+func Unmarshal(data []byte, v interface{}) (err error) {
+	rec, r, target := craterStart("decode", nil, v)
+	if rec != nil {
+		rec.Doc = string(data)
+	}
+	done := false
+	defer func() { craterDecodeEnd(rec, r, target, err, done) }()
+	err = craterOriginalUnmarshal(data, v)
+	done = true
+	return err
+}
+
+// Decode logs a call to the original method.
+func (d *Decoder) Decode(v interface{}) (err error) {
+	rec, r, target := craterStart("decode", d, v)
+	var doc bytes.Buffer
+	in := d.r
+	d.r = io.TeeReader(in, &doc)
+	done := false
+	defer func() {
+		d.r = in
+		if rec != nil {
+			rec.Doc = doc.String()
+		}
+		craterDecodeEnd(rec, r, target, err, done)
+	}()
+	err = d.craterOriginalDecode(v)
+	done = true
+	return err
+}
+
+// Marshal logs a call to the original function.
+func Marshal(v interface{}) (out []byte, err error) {
+	rec, _, _ := craterStart("encode", nil, v)
+	done := false
+	defer func() {
+		if rec != nil {
+			craterEnd(rec, string(out), err, done)
+		}
+	}()
+	out, err = craterOriginalMarshal(v)
+	done = true
+	return out, err
+}
+
+// Encode logs a call to the original method.
+func (enc *Encoder) Encode(v interface{}) (err error) {
+	rec, _, _ := craterStart("encode", enc, v)
+	var buf bytes.Buffer
+	w := enc.w
+	enc.w = io.MultiWriter(w, &buf)
+	done := false
+	defer func() {
+		enc.w = w
+		if rec != nil {
+			craterEnd(rec, buf.String(), err, done)
+		}
+	}()
+	err = enc.craterOriginalEncode(v)
+	done = true
+	return err
+}
