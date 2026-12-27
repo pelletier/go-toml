@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/pelletier/go-toml/v2/unstable"
 )
@@ -117,14 +118,24 @@ func newDecodeError(document []byte, highlight []byte, key Key, message string) 
 
 // subsliceOffset returns the offset of the subslice b within the document.
 func subsliceOffset(document, b []byte) int {
-	// Highlights are subslices of the document, which means they share the
-	// same backing array, and their capacity counts the bytes between their
-	// start and the end of the backing array.
-	offset := cap(document) - cap(b)
-	if offset < 0 || offset+len(b) > len(document) {
+	if len(b) == 0 {
+		offset := cap(document) - cap(b)
+		if offset < 0 || offset > len(document) {
+			panic(errors.New("highlight is not a subslice of the document"))
+		}
+		return offset
+	}
+	docStart := unsafe.SliceData(document)
+	bStart := unsafe.SliceData(b)
+	// Compare the start addresses and check that the whole highlight fits
+	// inside the document. Capacity alone cannot identify the slice bounds.
+	docAddr := uintptr(unsafe.Pointer(docStart))
+	bAddr := uintptr(unsafe.Pointer(bStart))
+	docEnd := docAddr + uintptr(len(document))
+	if bAddr < docAddr || bAddr > docEnd || uintptr(len(b)) > docEnd-bAddr {
 		panic(errors.New("highlight is not a subslice of the document"))
 	}
-	return offset
+	return int(bAddr - docAddr)
 }
 
 // positionAt returns the 0-indexed line and the 1-indexed column of the given
