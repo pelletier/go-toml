@@ -77,7 +77,7 @@ func (c *client) get(ctx context.Context, u string) ([]byte, error) {
 			if !transientRE.Match(b) {
 				return nil, errNotFound
 			}
-			last = fmt.Errorf("%s: %s", u, strings.TrimSpace(string(b)))
+			last = fmt.Errorf("%s: %s", u, summary(b))
 		case resp.StatusCode != http.StatusOK:
 			last = fmt.Errorf("%s: %s", u, resp.Status)
 		case err != nil:
@@ -89,6 +89,13 @@ func (c *client) get(ctx context.Context, u string) ([]byte, error) {
 		}
 	}
 	return nil, last
+}
+
+// summary shortens the output of the version control tools that the proxy
+// includes in its errors.
+func summary(b []byte) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	return line[:min(len(line), 200)]
 }
 
 var importerRE = regexp.MustCompile(`class="u-breakWord" href="/([^"?#]+)"`)
