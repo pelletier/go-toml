@@ -564,3 +564,15 @@ func TestSubsliceOffsetPastEndPanics(t *testing.T) {
 		_ = subsliceOffset(document, highlight)
 	})
 }
+
+func TestSubsliceOffset(t *testing.T) {
+	document := []byte("0123456789")
+
+	assert.Equal(t, 2, subsliceOffset(document, document[2:4:4]))
+	assert.Equal(t, 0, subsliceOffset(document, document[:0]))
+	assert.Equal(t, 10, subsliceOffset(document, document[10:]))
+
+	assert.Panics(t, func() {
+		_ = subsliceOffset(document, []byte("xyz"))
+	})
+}
