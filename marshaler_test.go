@@ -3256,3 +3256,22 @@ func TestMarshalTextMarshalerInvalidUTF8(t *testing.T) {
 	assert.NoError(t, err)
 	assert.True(t, utf8.ValidString(back["k"]), "round-tripped value must be valid UTF-8, got %q", back["k"])
 }
+
+func TestMarshalUnexportedAnonymousInterface(t *testing.T) {
+	type doc struct {
+		any
+		Name string
+	}
+
+	t.Run("scalar", func(t *testing.T) {
+		b, err := toml.Marshal(doc{any: "secret", Name: "ok"})
+		assert.NoError(t, err)
+		assert.Equal(t, "Name = 'ok'\n", string(b))
+	})
+
+	t.Run("time", func(t *testing.T) {
+		b, err := toml.Marshal(doc{any: time.Unix(0, 0).UTC(), Name: "ok"})
+		assert.NoError(t, err)
+		assert.Equal(t, "Name = 'ok'\n", string(b))
+	})
+}
