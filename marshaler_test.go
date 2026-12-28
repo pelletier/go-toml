@@ -2763,6 +2763,18 @@ func TestMarshalEmbeddedNonStructUnexported(t *testing.T) {
 	assert.True(t, strings.Contains(string(out), "A = 2"))
 }
 
+func TestMarshalEmbeddedUnexportedInterface(t *testing.T) {
+	type doc struct {
+		any
+		Name string
+	}
+	for _, embedded := range []any{"secret", time.Unix(0, 0).UTC()} {
+		out, err := toml.Marshal(doc{any: embedded, Name: "ok"})
+		assert.NoError(t, err)
+		assert.Equal(t, "Name = 'ok'\n", string(out))
+	}
+}
+
 func TestMarshalOmitemptyUncommonKind(t *testing.T) {
 	v := struct {
 		F func() `toml:",omitempty"`
