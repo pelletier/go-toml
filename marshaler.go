@@ -1249,7 +1249,7 @@ func buildEncPlan(plan *encPlan, t reflect.Type, prefix []int, depth int, visite
 				buildEncPlan(plan, ft, index, depth+1, visited)
 				continue
 			}
-			if f.PkgPath != "" && ft.Kind() != reflect.Interface {
+			if f.PkgPath != "" {
 				continue
 			}
 		} else if f.PkgPath != "" {
