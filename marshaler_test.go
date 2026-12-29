@@ -2128,6 +2128,7 @@ func TestMarshalRejectsInvalidTemporal(t *testing.T) {
 		{"local time second 99", toml.LocalTime{Second: 99}, "second 99"},
 		{"local time nanosecond negative", toml.LocalTime{Nanosecond: -1}, "nanosecond -1"},
 		{"local time precision above 9", toml.LocalTime{Precision: 10}, "precision 10"},
+		{"local time precision negative", toml.LocalTime{Precision: -1}, "precision -1"},
 		{"local date zero value", toml.LocalDate{}, "month 0"},
 		{"local date month 13", toml.LocalDate{Year: 2024, Month: 13, Day: 5}, "month 13"},
 		{"local date day 0", toml.LocalDate{Year: 2024, Month: 2, Day: 0}, "day out of range"},
