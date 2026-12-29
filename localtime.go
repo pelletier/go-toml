@@ -27,6 +27,9 @@ func (d LocalDate) String() string {
 
 // MarshalText returns RFC 3339 representation of d.
 func (d LocalDate) MarshalText() ([]byte, error) {
+	if err := validateLocalDate(d); err != nil {
+		return nil, err
+	}
 	return []byte(d.String()), nil
 }
 
@@ -70,6 +73,9 @@ func (d LocalTime) String() string {
 
 // MarshalText returns RFC 3339 representation of d.
 func (d LocalTime) MarshalText() ([]byte, error) {
+	if err := validateLocalTime(d); err != nil {
+		return nil, err
+	}
 	return []byte(d.String()), nil
 }
 
@@ -104,6 +110,9 @@ func (d LocalDateTime) String() string {
 
 // MarshalText returns RFC 3339 representation of d.
 func (d LocalDateTime) MarshalText() ([]byte, error) {
+	if err := validateLocalDateTime(d); err != nil {
+		return nil, err
+	}
 	return []byte(d.String()), nil
 }
 

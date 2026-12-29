@@ -123,3 +123,46 @@ func TestLocalDateTime_UnmarshalMarshalText(t *testing.T) {
 	err = d.UnmarshalText([]byte("2021-06-08 20:12:01.000000002 bad"))
 	assert.Error(t, err)
 }
+
+func TestLocalTypes_MarshalTextRejectsInvalid(t *testing.T) {
+	tests := []struct {
+		name    string
+		marshal func() ([]byte, error)
+	}{
+		{"zero local date", func() ([]byte, error) { return (toml.LocalDate{}).MarshalText() }},
+		{"local date month 13", func() ([]byte, error) {
+			return (toml.LocalDate{Year: 2024, Month: 13, Day: 5}).MarshalText()
+		}},
+		{"local date day 0", func() ([]byte, error) {
+			return (toml.LocalDate{Year: 2024, Month: 2, Day: 0}).MarshalText()
+		}},
+		{"local time hour 24", func() ([]byte, error) {
+			return (toml.LocalTime{Hour: 24}).MarshalText()
+		}},
+		{"local time precision above 9", func() ([]byte, error) {
+			return (toml.LocalTime{Hour: 1, Minute: 2, Second: 3, Precision: 10}).MarshalText()
+		}},
+		{"local time precision negative", func() ([]byte, error) {
+			return (toml.LocalTime{Hour: 1, Minute: 2, Second: 3, Precision: -1}).MarshalText()
+		}},
+		{"local date-time invalid date", func() ([]byte, error) {
+			return (toml.LocalDateTime{
+				LocalDate: toml.LocalDate{Year: 2024, Month: 13, Day: 1},
+				LocalTime: toml.LocalTime{Hour: 1},
+			}).MarshalText()
+		}},
+		{"local date-time invalid time", func() ([]byte, error) {
+			return (toml.LocalDateTime{
+				LocalDate: toml.LocalDate{Year: 2024, Month: 1, Day: 1},
+				LocalTime: toml.LocalTime{Hour: 24},
+			}).MarshalText()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b, err := tt.marshal()
+			assert.Error(t, err)
+			assert.True(t, b == nil)
+		})
+	}
+}

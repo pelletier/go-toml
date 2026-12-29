@@ -1485,7 +1485,7 @@ func validateLocalTime(t LocalTime) error {
 	if t.Nanosecond < 0 || t.Nanosecond > 999999999 {
 		return fmt.Errorf("toml: cannot encode local time with nanosecond %d out of range [0,999999999]", t.Nanosecond)
 	}
-	if t.Precision > 9 {
+	if t.Precision < 0 || t.Precision > 9 {
 		return fmt.Errorf("toml: cannot encode local time with precision %d out of range [0,9]", t.Precision)
 	}
 	return nil
