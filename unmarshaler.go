@@ -23,9 +23,9 @@ var decoderPool = sync.Pool{
 	New: func() interface{} { return &decoder{} },
 }
 
-func getDecoder(strictMode, unmarshalerInterface bool) *decoder {
+func getDecoder(strictMode, unmarshalerInterface bool, plans *tagPlans) *decoder {
 	d := decoderPool.Get().(*decoder)
-	d.reset()
+	d.reset(plans)
 	d.strict.Enabled = strictMode
 	d.unmarshalerInterface = unmarshalerInterface
 	return d
@@ -37,7 +37,8 @@ func putDecoder(d *decoder) {
 
 // reset clears the per-document state of the decoder, keeping the allocated
 // buffers for reuse.
-func (d *decoder) reset() {
+func (d *decoder) reset(plans *tagPlans) {
+	d.plans = plans
 	d.seen.Reset()
 	d.tableKey = d.tableKey[:0]
 	d.skipUntilTable = false
@@ -69,7 +70,7 @@ func (d *decoder) reset() {
 //
 // It is a shortcut for Decoder.Decode() with the default options.
 func Unmarshal(data []byte, v interface{}) error {
-	d := getDecoder(false, false)
+	d := getDecoder(false, false, nil)
 	err := d.unmarshal(data, v)
 	putDecoder(d)
 	return err
@@ -81,6 +82,7 @@ type Decoder struct {
 	r io.Reader
 
 	// global settings
+	plans  *tagPlans
 	strict bool
 
 	// toggles unmarshaler interface
@@ -90,6 +92,14 @@ type Decoder struct {
 // NewDecoder creates a new Decoder that will read from r.
 func NewDecoder(r io.Reader) *Decoder {
 	return &Decoder{r: r}
+}
+
+// SetTagName selects the struct tag key used to match TOML keys to fields.
+// The default is "toml". An empty name restores the default.
+// Fields without the selected tag follow the usual rules for untagged fields.
+func (d *Decoder) SetTagName(name string) *Decoder {
+	d.plans = plansForTag(name)
+	return d
 }
 
 // DisallowUnknownFields causes the Decoder to return an error when the
@@ -129,6 +139,7 @@ func (d *Decoder) EnableUnmarshalerInterface() *Decoder {
 
 // Decode the whole content of r into v.
 //
+// SetTagName selects the struct tag used for field names (default "toml").
 // By default, values in the document that don't exist in the target Go value
 // are ignored. See Decoder.DisallowUnknownFields() to change this behavior.
 //
@@ -174,7 +185,7 @@ func (d *Decoder) Decode(v interface{}) error {
 		return fmt.Errorf("toml: %w", err)
 	}
 
-	dec := getDecoder(d.strict, d.unmarshalerInterface)
+	dec := getDecoder(d.strict, d.unmarshalerInterface, d.plans)
 	err = dec.unmarshal(b, v)
 	putDecoder(dec)
 	return err
@@ -221,7 +232,8 @@ type rawCapture struct {
 }
 
 type decoder struct {
-	p unstable.Parser
+	p     unstable.Parser
+	plans *tagPlans
 
 	// strict mode
 	strict strict
@@ -939,7 +951,7 @@ walk:
 			}
 			idx++
 		case reflect.Struct:
-			plan := planForType(v.Type())
+			plan := d.plans.planForType(v.Type())
 			f, found := plan.lookup(name)
 			if !found {
 				d.strict.MissingTable(expr)
@@ -1227,7 +1239,7 @@ func (d *decoder) resolveCapture(v reflect.Value, c *rawCapture, idx int, indexe
 
 	switch v.Kind() {
 	case reflect.Struct:
-		plan := planForType(v.Type())
+		plan := d.plans.planForType(v.Type())
 		f, found := plan.lookup(name)
 		if !found {
 			return v, nil
@@ -1488,7 +1500,7 @@ func (d *decoder) descend(v reflect.Value, path []pathPart, idx int, expr *unsta
 		}
 		return v, nil
 	case reflect.Struct:
-		plan := planForType(v.Type())
+		plan := d.plans.planForType(v.Type())
 		f, found := plan.lookupBytes(part.bytes())
 		if !found {
 			if part.node != nil {
@@ -2320,23 +2332,22 @@ func (p *structPlan) lookupFoldStr(name string) (structField, bool) {
 	return f, ok
 }
 
-var structPlans sync.Map // reflect.Type -> *structPlan
-
-func planForType(t reflect.Type) *structPlan {
-	if plan, ok := structPlans.Load(t); ok {
+func (p *tagPlans) planForType(t reflect.Type) *structPlan {
+	p = p.orDefault()
+	if plan, ok := p.structPlans.Load(t); ok {
 		return plan.(*structPlan)
 	}
-	plan := buildPlan(t)
-	structPlans.Store(t, plan)
+	plan := p.buildPlan(t)
+	p.structPlans.Store(t, plan)
 	return plan
 }
 
-func buildPlan(t reflect.Type) *structPlan {
+func (p *tagPlans) buildPlan(t reflect.Type) *structPlan {
 	plan := &structPlan{
 		byName: map[string]structField{},
 		byFold: map[string]structField{},
 	}
-	addFields(plan, t, nil, map[reflect.Type]bool{})
+	p.addFields(plan, t, nil, map[reflect.Type]bool{})
 	return plan
 }
 
@@ -2345,7 +2356,7 @@ func buildPlan(t reflect.Type) *structPlan {
 // (directly or through other types) is not descended into again, mirroring
 // buildEncPlan. Without this guard a recursive embedding would recurse
 // forever; the repeated fields are unreachable by flattening anyway.
-func addFields(plan *structPlan, t reflect.Type, prefix []int, visited map[reflect.Type]bool) {
+func (p *tagPlans) addFields(plan *structPlan, t reflect.Type, prefix []int, visited map[reflect.Type]bool) {
 	if visited[t] {
 		return
 	}
@@ -2355,7 +2366,7 @@ func addFields(plan *structPlan, t reflect.Type, prefix []int, visited map[refle
 	var embedded []reflect.StructField
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		tag, tagged := f.Tag.Lookup("toml")
+		tag, tagged := f.Tag.Lookup(p.name)
 		name := f.Name
 		explicitName := ""
 		if tagged {
@@ -2431,7 +2442,7 @@ func addFields(plan *structPlan, t reflect.Type, prefix []int, visited map[refle
 		index = append(index, prefix...)
 		idx := f.Index[0]
 		index = append(index, idx)
-		addFields(plan, ft, index, visited)
+		p.addFields(plan, ft, index, visited)
 	}
 }
 

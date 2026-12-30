@@ -222,6 +222,43 @@ fmt.Println(string(b))
 
 [marshal]: https://pkg.go.dev/github.com/pelletier/go-toml/v2#Marshal
 
+### Choosing a struct tag
+
+By default, go-toml reads `toml` tags. To reuse an existing set of tags, call
+`SetTagName` on the encoder and decoder you want to configure.
+
+```go
+type Config struct {
+	Port  int    `json:"listen_port,omitempty"`
+	Token string `toml:"-" json:"-"`
+}
+
+var buf bytes.Buffer
+if err := toml.NewEncoder(&buf).SetTagName("json").Encode(Config{Port: 8080}); err != nil {
+	panic(err)
+}
+fmt.Print(buf.String()) // listen_port = 8080
+
+var cfg Config
+if err := toml.NewDecoder(&buf).SetTagName("json").Decode(&cfg); err != nil {
+	panic(err)
+}
+```
+
+The selected tag applies to nested and embedded structs too. Only that tag
+supplies field names and options. A field without it follows the usual rules
+for untagged fields, even if it has a `toml` tag. In particular, **mark sensitive
+fields with `"-"` in every tag you use**. With `SetTagName("json")`, a field
+marked only `toml:"-"` can appear in the output under its Go name.
+
+The tag value follows go-toml's rules. For example, `omitempty` works as usual
+and the JSON option `string` is ignored. The separate `comment`, `commented`,
+`inline` and `multiline` tags still control TOML formatting.
+
+Use `SetTagName("")` to restore the default. `Marshal` and `Unmarshal` always
+use `toml`. Choose a fixed tag name in your application because go-toml caches
+field mappings for each tag name and struct type.
+
 ## Unstable API
 
 This API does not yet follow the backward compatibility guarantees of this
