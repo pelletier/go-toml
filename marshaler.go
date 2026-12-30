@@ -51,9 +51,10 @@ type Encoder struct {
 	w io.Writer
 
 	// global settings
+	plans                *tagPlans
+	indentSymbol         string
 	tablesInline         bool
 	arraysMultiline      bool
-	indentSymbol         string
 	indentTables         bool
 	marshalJSONNumbers   bool
 	omitEmptySuperTables bool
@@ -68,6 +69,15 @@ func NewEncoder(w io.Writer) *Encoder {
 		w:            w,
 		indentSymbol: "  ",
 	}
+}
+
+// SetTagName selects the struct tag key used for field names and encoding
+// options. The default is "toml". An empty name restores the default.
+// Fields without the selected tag follow the usual rules for untagged fields.
+// The separate comment, commented, inline and multiline tags still apply.
+func (enc *Encoder) SetTagName(name string) *Encoder {
+	enc.plans = plansForTag(name)
+	return enc
 }
 
 // SetTablesInline forces the encoder to emit all tables inline.
@@ -219,7 +229,7 @@ func (enc *Encoder) EnableMarshalerInterface() *Encoder {
 // # Struct tags
 //
 // The encoding of each public struct field can be customized by the format
-// string in the "toml" key of the struct field's tag. This follows
+// string in the struct tag selected by SetTagName (default "toml"). This follows
 // encoding/json's convention. The format string starts with the name of the
 // field, optionally followed by a comma-separated list of options. The name
 // may be empty in order to provide options without overriding the default
@@ -240,7 +250,7 @@ func (enc *Encoder) EnableMarshalerInterface() *Encoder {
 // The "commented" option prefixes the value and all its children with a
 // comment symbol.
 //
-// In addition to the "toml" tag struct tag, a "comment" tag can be used to
+// In addition to the selected tag, a "comment" tag can be used to
 // emit a TOML comment before the value being annotated. Comments are ignored
 // inside inline tables. For array tables, the comment is only present before
 // the first element of the array.
@@ -1172,21 +1182,20 @@ type encPlan struct {
 	fields []encPlanField
 }
 
-var encPlans sync.Map // reflect.Type -> *encPlan
-
-func encPlanForType(t reflect.Type) *encPlan {
-	if plan, ok := encPlans.Load(t); ok {
+func (p *tagPlans) encPlanForType(t reflect.Type) *encPlan {
+	p = p.orDefault()
+	if plan, ok := p.encPlans.Load(t); ok {
 		return plan.(*encPlan)
 	}
 	plan := &encPlan{}
 	visited := map[reflect.Type]bool{}
-	buildEncPlan(plan, t, nil, 0, visited)
+	p.buildEncPlan(plan, t, nil, 0, visited)
 	dedupEncPlan(plan)
-	encPlans.Store(t, plan)
+	p.encPlans.Store(t, plan)
 	return plan
 }
 
-func buildEncPlan(plan *encPlan, t reflect.Type, prefix []int, depth int, visited map[reflect.Type]bool) {
+func (p *tagPlans) buildEncPlan(plan *encPlan, t reflect.Type, prefix []int, depth int, visited map[reflect.Type]bool) {
 	if visited[t] {
 		return
 	}
@@ -1196,7 +1205,7 @@ func buildEncPlan(plan *encPlan, t reflect.Type, prefix []int, depth int, visite
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 
-		tag, tagged := f.Tag.Lookup("toml")
+		tag, tagged := f.Tag.Lookup(p.name)
 		if tag == "-" {
 			continue
 		}
@@ -1246,7 +1255,7 @@ func buildEncPlan(plan *encPlan, t reflect.Type, prefix []int, depth int, visite
 				ft = ft.Elem()
 			}
 			if ft.Kind() == reflect.Struct && (!tagged || tagName(tag) == "") {
-				buildEncPlan(plan, ft, index, depth+1, visited)
+				p.buildEncPlan(plan, ft, index, depth+1, visited)
 				continue
 			}
 			if f.PkgPath != "" && ft.Kind() != reflect.Interface {
@@ -1302,7 +1311,7 @@ func dedupEncPlan(plan *encPlan) {
 // collectStructEntries appends the entries of a struct, flattening embedded
 // structs in place.
 func (e *encoderState) collectStructEntries(entries *[]entry, v reflect.Value) {
-	plan := encPlanForType(v.Type())
+	plan := e.plans.encPlanForType(v.Type())
 
 	for i := range plan.fields {
 		f := &plan.fields[i]
@@ -1321,7 +1330,7 @@ func (e *encoderState) collectStructEntries(entries *[]entry, v reflect.Value) {
 			continue
 		}
 
-		if f.options.omitempty && isEmptyValue(fv) {
+		if f.options.omitempty && e.plans.isEmptyValue(fv) {
 			continue
 		}
 		if f.options.omitzero && isZeroValue(fv) {
@@ -1357,7 +1366,7 @@ func tagName(tag string) string {
 }
 
 // isEmptyValue implements the omitempty rules.
-func isEmptyValue(v reflect.Value) bool {
+func (p *tagPlans) isEmptyValue(v reflect.Value) bool {
 	switch v.Kind() {
 	case reflect.String:
 		return v.Len() == 0
@@ -1386,7 +1395,7 @@ func isEmptyValue(v reflect.Value) bool {
 		// used before the encoder rewrite and, in particular, treats a
 		// non-nil but empty map or slice as empty (reflect.Value.IsZero does
 		// not, which would otherwise emit an empty table header).
-		return isEmptyStruct(v)
+		return p.isEmptyStruct(v)
 	default:
 		return false
 	}
@@ -1396,15 +1405,15 @@ func isEmptyValue(v reflect.Value) bool {
 // fields are empty per isEmptyValue. It mirrors the field selection done by
 // collectStructEntries (embedded flattening, shadowing, and "-" skips) so the
 // emptiness decision matches what would actually be encoded.
-func isEmptyStruct(v reflect.Value) bool {
-	plan := encPlanForType(v.Type())
+func (p *tagPlans) isEmptyStruct(v reflect.Value) bool {
+	plan := p.encPlanForType(v.Type())
 	for i := range plan.fields {
 		fv, ok := fieldByIndexSkipNil(v, plan.fields[i].index)
 		if !ok {
 			// A nil embedded pointer along the path contributes nothing.
 			continue
 		}
-		if !isEmptyValue(fv) {
+		if !p.isEmptyValue(fv) {
 			return false
 		}
 	}

@@ -53,3 +53,19 @@ func TestResolveCaptureUnexportedEmbeddedPointer(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, "toml: cannot set embedded pointer to unexported struct: toml.unexpCaptureInner", err.Error())
 }
+
+func TestSetTagNameReset(t *testing.T) {
+	assert.True(t, plansForTag("") == plansForTag("toml"))
+	d := &decoder{}
+	d.reset(plansForTag("json"))
+	type doc struct {
+		Field int `toml:"a" json:"b"`
+	}
+	var dst doc
+	assert.Error(t, d.unmarshal([]byte("b = 'bad'"), &dst))
+
+	// Simulate Unmarshal borrowing this decoder after the failed Decode.
+	d.reset(nil)
+	assert.NoError(t, d.unmarshal([]byte("a = 1\nb = 2"), &dst))
+	assert.Equal(t, doc{1}, dst)
+}
