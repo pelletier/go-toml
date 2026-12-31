@@ -2700,6 +2700,200 @@ port = 50
 	assert.Equal(t, expected, x.String())
 }
 
+// Values that have nowhere to go in the target (unknown keys and tables,
+// fields tagged "-", extra elements of a fixed-size array) must still be
+// valid: the document is rejected the same way as when it is decoded into a
+// generic map.
+func TestUnmarshalInvalidValueWithoutTarget(t *testing.T) {
+	type Inner struct {
+		A int
+	}
+	type Doc struct {
+		Name    string
+		Skipped string `toml:"-"`
+		Fixed   [1]int
+		Inner   Inner
+		Tables  []Inner
+	}
+
+	examples := []struct {
+		desc string
+		data string
+		msg  string
+	}{
+		{
+			desc: "impossible date in unknown key",
+			data: "name = 'x'\nother = 2021-02-30",
+			msg:  "impossible date",
+		},
+		{
+			desc: "malformed date in unknown key",
+			data: "other = 2021-2-03",
+			msg:  "dates are expected to have the format YYYY-MM-DD",
+		},
+		{
+			desc: "hour out of range in unknown key",
+			data: "other = 25:00:00",
+			msg:  "hour cannot be greater 23",
+		},
+		{
+			desc: "fraction without digits in unknown key",
+			data: "other = 07:32:00.",
+			msg:  "need at least one digit after fraction point",
+		},
+		{
+			desc: "local date-time with impossible date in unknown key",
+			data: "other = 2021-04-31T10:00:00",
+			msg:  "impossible date",
+		},
+		{
+			desc: "invalid time zone offset in unknown key",
+			data: "other = 2021-04-01T10:00:00+24:00",
+			msg:  "invalid timezone offset hours",
+		},
+		{
+			desc: "integer overflow in unknown key",
+			data: "other = 9223372036854775808",
+			msg:  "decimal number is too large to fit in a 64-bit signed integer",
+		},
+		{
+			desc: "hexadecimal integer overflow in unknown key",
+			data: "other = 0x8000000000000000",
+			msg:  "hexadecimal number is too large to fit in a 64-bit signed integer",
+		},
+		{
+			desc: "float out of range in unknown key",
+			data: "other = 1e400",
+			msg:  `unable to parse float: strconv.ParseFloat: parsing "1e400": value out of range`,
+		},
+		{
+			desc: "dotted unknown key",
+			data: "other.date = 2021-02-30",
+			msg:  "impossible date",
+		},
+		{
+			desc: "array in unknown key",
+			data: "other = [2021-01-01, [2021-02-30]]",
+			msg:  "impossible date",
+		},
+		{
+			desc: "inline table in unknown key",
+			data: "other = {a = {b = 2021-02-30}}",
+			msg:  "impossible date",
+		},
+		{
+			desc: "field tagged -",
+			data: "skipped = 2021-02-30",
+			msg:  "impossible date",
+		},
+		{
+			desc: "unknown key in inline table of known field",
+			data: "inner = {a = 1, b = 2021-02-30}",
+			msg:  "impossible date",
+		},
+		{
+			desc: "unknown key in known table",
+			data: "[inner]\na = 1\nb = 2021-02-30",
+			msg:  "impossible date",
+		},
+		{
+			desc: "key in unknown table",
+			data: "name = 'x'\n[other]\na = 2021-02-30",
+			msg:  "impossible date",
+		},
+		{
+			desc: "key in unknown sub-table",
+			data: "[inner.other]\na = 2021-02-30",
+			msg:  "impossible date",
+		},
+		{
+			desc: "key in unknown array table",
+			data: "[[other]]\na = 2021-02-30",
+			msg:  "impossible date",
+		},
+		{
+			desc: "unknown key in known array table",
+			data: "[[tables]]\na = 1\nb = 2021-02-30",
+			msg:  "impossible date",
+		},
+		{
+			desc: "extra element of fixed-size array",
+			data: "fixed = [1, 2021-02-30]",
+			msg:  "impossible date",
+		},
+	}
+
+	for _, e := range examples {
+		e := e
+		t.Run(e.desc, func(t *testing.T) {
+			var m map[string]interface{}
+			err := toml.Unmarshal([]byte(e.data), &m)
+			var mapErr *toml.DecodeError
+			if !errors.As(err, &mapErr) {
+				t.Fatalf("err should have been a *toml.DecodeError, but got %s (%T)", err, err)
+			}
+			assert.Equal(t, "toml: "+e.msg, mapErr.Error())
+			row, column := mapErr.Position()
+
+			for _, strict := range []bool{false, true} {
+				var doc Doc
+				d := toml.NewDecoder(strings.NewReader(e.data))
+				if strict {
+					d.DisallowUnknownFields()
+				}
+				err := d.Decode(&doc)
+				assert.Error(t, err)
+
+				var de *toml.DecodeError
+				if !errors.As(err, &de) {
+					t.Fatalf("err should have been a *toml.DecodeError, but got %s (%T)", err, err)
+				}
+				assert.Equal(t, "toml: "+e.msg, de.Error())
+				r, c := de.Position()
+				assert.Equal(t, row, r)
+				assert.Equal(t, column, c)
+			}
+		})
+	}
+
+	t.Run("valid values are still skipped", func(t *testing.T) {
+		data := `
+name = 'x'
+skipped = 2021-02-28
+fixed = [1, 2021-02-28, 07:32:00, 1e300, 0x7FFFFFFFFFFFFFFF]
+other = [2021-01-01, {a = 2021-01-01T07:32:00Z, b = -9223372036854775808}]
+dotted.key = 2021-01-01T07:32:00.123
+empty = [[], {}]
+
+[inner]
+a = 1
+b = inf
+c = nan
+d = 07:32
+e = {f = 2021-01-01}
+
+[inner.other]
+a = 1979-05-27T00:32:00-07:00
+
+[another]
+a = 23:00:00.1
+
+[[tables]]
+a = 2
+b = 1987-07-05 17:45:00
+`
+		var doc Doc
+		err := toml.Unmarshal([]byte(data), &doc)
+		assert.NoError(t, err)
+		assert.Equal(t, Doc{
+			Name:   "x",
+			Fixed:  [1]int{1},
+			Inner:  Inner{A: 1},
+			Tables: []Inner{{A: 2}},
+		}, doc)
+	})
+}
+
 func TestUnmarshalInvalidTarget(t *testing.T) {
 	x := "foo"
 	err := toml.Unmarshal([]byte{}, x)
