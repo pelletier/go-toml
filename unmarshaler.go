@@ -674,7 +674,7 @@ func (d *decoder) handleRootExpression(expr *unstable.Node, root reflect.Value) 
 	switch expr.Kind {
 	case unstable.KeyValue:
 		if d.skipUntilTable {
-			return nil
+			return d.checkValue(expr.Value())
 		}
 		if d.captureIdx >= 0 {
 			d.captureKeyValue(expr)
@@ -1494,6 +1494,9 @@ func (d *decoder) descend(v reflect.Value, path []pathPart, idx int, expr *unsta
 			if part.node != nil {
 				d.strict.MissingField(expr)
 			}
+			if err := d.checkValue(value); err != nil {
+				return reflect.Value{}, err
+			}
 			return v, nil
 		}
 		fv, err := fieldByIndexAlloc(v, f.index)
@@ -2032,8 +2035,11 @@ func (d *decoder) assignArray(v reflect.Value, expr *unstable.Node, value *unsta
 			}
 			if i >= v.Len() {
 				// Extra elements are dropped when the target array is too
-				// small.
-				break
+				// small, but they still have to be valid.
+				if err := d.checkValue(n); err != nil {
+					return reflect.Value{}, err
+				}
+				continue
 			}
 			elem := v.Index(i)
 			nv, err := d.assignValue(elem, nil, n)
@@ -2151,6 +2157,39 @@ func (d *decoder) decodeAny(n *unstable.Node) (interface{}, error) {
 	default:
 		return nil, unstable.NewParserError(n.Data, "unsupported value kind %s", n.Kind)
 	}
+}
+
+// checkValue validates a value that is not stored anywhere: the value of an
+// unknown key or of a key in an unknown table, or an element past the end of
+// a fixed-size array. The parser leaves the validation of numbers and
+// date-times to the decoder, so without this check such values would be
+// accepted even when they are invalid, while the same document is rejected
+// when decoded into a generic map.
+func (d *decoder) checkValue(n *unstable.Node) error {
+	switch n.Kind {
+	case unstable.Integer, unstable.Float, unstable.DateTime,
+		unstable.LocalDateTime, unstable.LocalDate, unstable.LocalTime:
+		_, err := d.decodeAny(n)
+		return err
+	case unstable.Array:
+		it := n.Children()
+		for it.Next() {
+			if err := d.checkValue(it.Node()); err != nil {
+				return err
+			}
+		}
+	case unstable.InlineTable:
+		it := n.Children()
+		for it.Next() {
+			if kv := it.Node(); kv.Kind == unstable.KeyValue {
+				if err := d.checkValue(kv.Value()); err != nil {
+					return err
+				}
+			}
+		}
+	default:
+	}
+	return nil
 }
 
 func (d *decoder) assignInlineTable(v reflect.Value, expr *unstable.Node, value *unstable.Node) (reflect.Value, error) {
