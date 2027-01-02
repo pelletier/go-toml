@@ -64,3 +64,25 @@ func TestSeenTrackerUnexpectedKind(t *testing.T) {
 	_, err := st.CheckExpression(node)
 	assert.Error(t, err)
 }
+
+func TestSeenTrackerFreshCheckTable(t *testing.T) {
+	st := SeenTracker{}
+	first, err := st.CheckTable([][]byte{[]byte("a")})
+	assert.NoError(t, err)
+	assert.True(t, first)
+
+	first, err = st.CheckTable([][]byte{[]byte("a")})
+	assert.Error(t, err)
+	assert.False(t, first)
+}
+
+func TestSeenTrackerFreshCheckArrayTable(t *testing.T) {
+	st := SeenTracker{}
+	first, err := st.CheckArrayTable([][]byte{[]byte("a")})
+	assert.NoError(t, err)
+	assert.True(t, first)
+
+	first, err = st.CheckArrayTable([][]byte{[]byte("a")})
+	assert.NoError(t, err)
+	assert.False(t, first)
+}
