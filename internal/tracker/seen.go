@@ -184,6 +184,9 @@ func (s *SeenTracker) CheckExpression(node *unstable.Node) (bool, error) {
 // an AST, for callers that decode without building one. It returns whether the
 // table is seen for the first time.
 func (s *SeenTracker) CheckTable(parts [][]byte) (bool, error) {
+	if len(s.entries) == 0 {
+		s.reset()
+	}
 	parent := int32(0)
 	for k := 0; k < len(parts); k++ {
 		name := parts[k]
@@ -234,6 +237,9 @@ func (s *SeenTracker) CheckTable(parts [][]byte) (bool, error) {
 // of its key. It mirrors checkArrayTable but is driven directly from the key
 // parts. It returns whether the array table is seen for the first time.
 func (s *SeenTracker) CheckArrayTable(parts [][]byte) (bool, error) {
+	if len(s.entries) == 0 {
+		s.reset()
+	}
 	parent := int32(0)
 	for k := 0; k < len(parts); k++ {
 		name := parts[k]
